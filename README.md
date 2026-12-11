@@ -83,6 +83,24 @@ successful checks with the same negotiated revision and transport. A
 paginated catalog must contain each page in order through the end of the
 cursor chain. Rerun checks whose saved reports stop before the last page.
 
+From a source checkout, use `--tool` for each tool a client depends on and
+`--details` to see the exact paths that changed. These options are new since
+0.2.0.
+
+```console
+uv run --locked mcp-statecheck compare baseline.json current.json --tool browser_navigate --tool browser_snapshot --details
+```
+
+The command checks both complete catalogs first. A selected tool appearing
+or disappearing exits 1. A name absent from both catalogs exits 2, which
+catches typos and disabled capabilities. Changes to unselected tools leave
+the result alone. Changes to the server's tools capability always count.
+
+For a [reproducible client upgrade](benchmarks/external/playwright-mcp/),
+run `uv run --locked python scripts/run_playwright_upgrade.py`. It checks
+Playwright MCP 0.0.86 and 0.0.87 with two capability profiles and saves
+the snapshots and scoped comparisons for offline review.
+
 The comparison ignores tool descriptions, tool order, and JSON object key
 order. It compares schema structure as saved in the redacted artifacts. For
 example, rearranging an enum array can register as a change even if both
