@@ -145,11 +145,11 @@ def _legacy_trace(negotiated, tools, **extras):
     }
 
 
-def _compare(tmp_path: Path, baseline: dict, current: dict) -> int:
+def _compare(tmp_path: Path, baseline: dict, current: dict, *options: str) -> int:
     paths = (tmp_path / "baseline.json", tmp_path / "current.json")
     for path, value in zip(paths, (baseline, current), strict=True):
         path.write_text(json.dumps(value), encoding="utf-8")
-    return main(["compare", *(str(path) for path in paths)])
+    return main(["compare", *(str(path) for path in paths), *options])
 
 
 def test_compare_names_schema_fields_and_ignores_catalog_order_and_descriptions(
@@ -192,6 +192,89 @@ def test_compare_names_schema_fields_and_ignores_catalog_order_and_descriptions(
     assert diff["added"] == ["add"]
     assert diff["removed"] == ["remove"]
     assert diff["changed"] == {"schema": ["inputSchema", "outputSchema"]}
+
+
+def test_compare_limits_the_gate_to_selected_tools(tmp_path, capsys):
+    tools = [{"name": name, "inputSchema": {}} for name in ("first", "second", "old")]
+    baseline = _legacy_trace("2025-11-25", tools)
+    current = _legacy_trace(
+        "2025-11-25",
+        [*tools[:2], {"name": "new", "inputSchema": {"type": "object"}}],
+    )
+    selection = ["--tool", "second", "--tool", "first", "--tool", "first"]
+    assert _compare(tmp_path, baseline, current, *selection, "--details") == 0
+    match = json.loads(capsys.readouterr().out)
+    assert match["selected_tools"] == ["first", "second"]
+    assert match["status"] == "match"
+    assert match["added"] == match["removed"] == []
+    assert match["details"] == match["changed"] == {}
+
+    assert _compare(tmp_path, baseline, current, "--tool", "new", "--tool", "old") == 1
+    diff = json.loads(capsys.readouterr().out)
+    assert diff["added"] == ["new"]
+    assert diff["removed"] == ["old"]
+    assert "details" not in diff
+
+    assert (
+        _compare(tmp_path, baseline, current, "--tool", "first", "--tool", "Old") == 2
+    )
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert 'tools absent from both catalogs: ["Old"]' in captured.err
+
+
+def test_compare_details_report_escaped_paths_without_schema_values(tmp_path, capsys):
+    def snapshot(properties, required, **extra):
+        return _legacy_trace(
+            "2025-11-25",
+            [
+                {
+                    "name": "edit",
+                    "inputSchema": {"properties": properties, "required": required},
+                    **extra,
+                }
+            ],
+        )
+
+    before = snapshot(
+        {"a/b~c": {"enum": [True]}, "gone": {"type": "integer"}, "": {"const": None}},
+        ["gone"],
+        outputSchema={"type": "object"},
+    )
+    after = snapshot(
+        {
+            "a/b~c": {"enum": [1]},
+            "new": {"description": "private schema text"},
+            "": {"const": "private value"},
+        },
+        ["new"],
+    )
+    assert _compare(tmp_path, before, after, "--details", "--tool", "edit") == 1
+    captured = capsys.readouterr()
+    assert "private" not in captured.out
+    diff = json.loads(captured.out)
+    assert diff["changed"] == {"edit": ["inputSchema", "outputSchema"]}
+    assert diff["details"] == {
+        "edit": {
+            "added": ["/inputSchema/properties/new"],
+            "removed": ["/inputSchema/properties/gone", "/outputSchema"],
+            "changed": [
+                "/inputSchema/properties//const",
+                "/inputSchema/properties/a~1b~0c/enum",
+                "/inputSchema/required",
+            ],
+        }
+    }
+
+
+def test_compare_selected_tools_still_validates_the_whole_report(tmp_path, capsys):
+    tool = {"name": "use", "inputSchema": {}}
+    baseline = _legacy_trace("2025-11-25", [tool])
+    current = _legacy_trace("2025-11-25", [tool, {"name": "other"}])
+    assert _compare(tmp_path, baseline, current, "--tool", "use", "--details") == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "invalid_tool_definition" in captured.err
 
 
 @pytest.mark.parametrize(
