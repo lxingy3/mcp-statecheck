@@ -5,6 +5,11 @@ command. These [four jobs](../../.github/workflows/packaged-servers.yml) build
 pinned upstream commits and use the published `mcp-statecheck@0.2.0` client.
 They exercise stdio startup and tool discovery. No tool is called.
 
+To try one failure in a browser, open the [Atlassian notebook](atlassian.ipynb)
+in Colab and choose **Runtime → Run all** on CPU. It installs the published
+0.24.5 and 0.24.6 wheels with the same dependency and checks both sides of
+the fix. The workflow below also builds a wheel from source.
+
 ## What to look for
 
 | Package | Check | Result in [run 50971697589](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589) |
