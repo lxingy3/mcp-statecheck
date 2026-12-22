@@ -1,0 +1,164 @@
+name: Packaged MCP servers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [examples/packaged-servers]
+    paths: [.github/workflows/packaged-servers.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  context7:
+    name: upstash/context7
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: upstash/context7
+          ref: 40454194c400cbd1b67711362ba0e756ce74aae4
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - name: Build the npm entry point
+        run: |
+          npm install --global pnpm@10
+          pnpm --filter @upstash/context7-mcp... install --frozen-lockfile
+          pnpm --filter @upstash/context7-mcp build
+      - name: Compare the npm and self-contained MCPB entry points
+        working-directory: packages/mcp
+        run: |
+          pnpm run build:mcpb
+          bundle=$(mktemp -d)
+          cp -R mcpb/stage/server "$bundle/"
+          entry=$(node -p "require('./mcpb/manifest.json').server.entry_point")
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/npm.json" --stdio -- node dist/index.js
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/mcpb.json" --stdio -- node "$bundle/$entry"
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare "$RUNNER_TEMP/npm.json" "$RUNNER_TEMP/mcpb.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: context7-checks
+          path: |
+            ${{ runner.temp }}/npm.json
+            ${{ runner.temp }}/mcpb.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  drawio:
+    name: jgraph/drawio-mcp
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: jgraph/drawio-mcp
+          ref: 49a92fbb879509072b206e686fdd7102d0a2563e
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - name: Install the packed tool server and check the Windows npm shim
+        working-directory: mcp-tool-server
+        shell: pwsh
+        run: |
+          $install = New-Item -ItemType Directory "$env:RUNNER_TEMP/drawio"
+          npm pack --script-shell="$env:ProgramFiles\Git\bin\bash.exe" --pack-destination $install.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Set-Location $install.FullName
+          npm install --no-audit --no-fund (Get-Item *.tgz).FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 20 --output "$env:RUNNER_TEMP/drawio.json" --stdio -- cmd.exe /d /c node_modules\.bin\drawio-mcp.cmd
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: drawio-checks
+          path: |
+            ${{ runner.temp }}/drawio.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  exa:
+    name: exa-labs/exa-mcp-server
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: exa-labs/exa-mcp-server
+          ref: 54f2e2d196b21b4cfc6d6464aed220cdb7b16752
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "20"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: npm ci
+      - run: npm run ci
+      - name: Exercise the packed CLI with one opt-in tool
+        env:
+          ENABLED_TOOLS: web_search_advanced_exa
+        run: |
+          dir=$(mktemp -d)
+          npm pack --ignore-scripts --silent --pack-destination "$dir"
+          tar -xzf "$dir"/*.tgz -C "$dir"
+          cd "$dir/package"
+          bin=$(node -p "require('./package.json').bin['exa-mcp-server']")
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/exa.json" --stdio -- "./$bin"
+          jq -e '[.normalized_events[].payload.tools[]?.name] == ["web_search_advanced_exa"]' "$RUNNER_TEMP/exa.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: exa-checks
+          path: |
+            ${{ runner.temp }}/exa.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  atlassian:
+    name: sooperset/mcp-atlassian
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: sooperset/mcp-atlassian
+          ref: 5828ae3da63644a42a8fb619aec197e8842b10e3
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - name: Check a fresh wheel install without the project lockfile
+        env:
+          JIRA_URL: https://jira.example.invalid
+          JIRA_USERNAME: ci@example.invalid
+          JIRA_API_TOKEN: unused
+          ENABLED_TOOLS: jira_get_issue
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uv venv --python 3.12 server
+          uv pip install --python server/bin/python dist/*.whl
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output jira.json --stdio -- server/bin/mcp-atlassian
+          jq -e '[.normalized_events[].payload.tools[]?.name] == ["jira_get_issue"]' jira.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: atlassian-checks
+          path: |
+            ${{ runner.temp }}/jira.json
+          if-no-files-found: warn
+          retention-days: 14
