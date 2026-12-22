@@ -17,9 +17,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: lxingy3/browser-use
-          ref: b6acab1d521e7928fbd9848a0ce3b34ca8297240
+          ref: d6481e0378cc61df54846161e7ea7176b1cbf2af
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
         with:
           enable-cache: false
@@ -27,7 +27,7 @@ jobs:
       - name: Exercise the base with both new cases
         run: |
           file=browser_use/browser/local.py
-          git show HEAD^:"$file" > "$file"
+          git show 68dd14f0b5203a086dac0f50acee6b3322e4bd7f:"$file" > "$file"
           status=0
           uv run --no-sync pytest tests/ci/test_local_browser.py::test_stop_during_port_check_cancels_start -q --tb=short > "$RUNNER_TEMP/before.log" 2>&1 || status=$?
           git show HEAD:"$file" > "$file"
@@ -84,3 +84,69 @@ jobs:
           PY
           PYTHONPATH="$PWD/tests/ci" uv run --no-sync pytest tests/ci/test_stop_order.py -vv
           git diff --exit-code -- browser_use tests/ci/test_local_browser.py
+
+  later-wheel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.13", "3.12"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: browser-use/browser-use
+          ref: 68dd14f0b5203a086dac0f50acee6b3322e4bd7f
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - run: |
+          uv build --python 3.12
+          cp dist/*.whl .
+      - name: Set up venv and test for OS/Python versions
+        shell: bash
+        run: |
+          uv venv /tmp/testenv --python ${{ matrix.python-version }} --clear
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            . /tmp/testenv/Scripts/activate
+          else
+            source /tmp/testenv/bin/activate
+          fi
+          uv pip install ./*.whl
+          # Outside the checkout, so the installed wheel is imported, not the source tree.
+          cd "$RUNNER_TEMP"
+          python - <<'PY'
+          import os
+          import browser_use
+          from browser_use import Agent, Browser, Tools, ActionResult, ChatOpenAI, ChatBrowserUse
+          import browser_use.agent.loop, browser_use.repl.worker, browser_use.ax, browser_use.cli, browser_use.mcp.cli_mcp
+          checkout = os.path.normcase(os.path.realpath(os.environ['GITHUB_WORKSPACE']))
+          assert not os.path.normcase(os.path.realpath(browser_use.__file__)).startswith(checkout), browser_use.__file__
+          print('installed wheel OK:', browser_use.__file__)
+          PY
+          browser-use --help > /dev/null
+          echo "BROWSER_USE_BIN=$(command -v browser-use)" >> "$GITHUB_ENV"
+
+      # Run once, even when the supported Python versions change.
+      - name: Check the MCP flags on a clean install
+        if: strategy.job-index == 0
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          for flag in mcp cli-mcp; do
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output "$flag.json" \
+              --stdio -- "$BROWSER_USE_BIN" "--$flag"
+          done
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("browser_exec") != null' mcp.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare mcp.json cli-mcp.json
+      - name: Assert only the first wheel ran discovery
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ '${{ matrix.python-version }}' == '3.13' ]]; then
+            test -s mcp.json && test -s cli-mcp.json
+          else
+            test ! -e mcp.json && test ! -e cli-mcp.json
+          fi
