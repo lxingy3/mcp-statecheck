@@ -18,6 +18,10 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
       - name: Install both npm packages with lifecycle scripts disabled
         run: |
           npm install -g --omit=optional --ignore-scripts agent-browser@0.45.1 @agent-browser/cli-linux-x64-gnu@0.45.1
@@ -25,7 +29,7 @@ jobs:
           agent-browser --version
       - name: Read the full catalog from the linked executable
         run: |
-          pipx run --spec mcp-statecheck==0.2.0 mcp-statecheck check \
+          uvx --python 3.12 mcp-statecheck@0.2.0 check \
             --output "$RUNNER_TEMP/browser.json" --stdio -- agent-browser mcp --tools all
           jq -e '
             [.normalized_events[].payload.tools | arrays] as $pages |
@@ -94,6 +98,7 @@ jobs:
         working-directory: Server
         env:
           UNITY_MCP_DISABLE_TELEMETRY: "1"
+          UNITY_MCP_SKIP_STARTUP_CONNECT: "1"
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP"
@@ -255,6 +260,7 @@ jobs:
           python-version: "3.12"
       - name: Check framing from the installed console script
         env:
+          PYTHONUNBUFFERED: "1"
           MINIMAX_API_KEY: offline-test
           MINIMAX_API_HOST: http://127.0.0.1:1
         run: |
