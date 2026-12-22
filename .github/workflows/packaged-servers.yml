@@ -175,8 +175,11 @@ jobs:
           uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output previous.json --stdio -- previous/bin/mcp-atlassian || status=$?
           test "$status" = 2
           jq -e '.generation.outcome == "infrastructure_error"' previous.json
-          previous/bin/mcp-atlassian --help > cli.log 2>&1 && exit 1
-          grep -F "cannot import name 'markdown_to_html'" cli.log
+          if previous/bin/python -c 'import mcp_atlassian.preprocessing.confluence' > import.log 2>&1; then
+            echo "The affected release imported successfully, check the reproduction."
+            exit 1
+          fi
+          grep -F "cannot import name 'markdown_to_html'" import.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
