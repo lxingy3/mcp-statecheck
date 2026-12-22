@@ -10,90 +10,15 @@ permissions:
   contents: read
 
 jobs:
-  graphify:
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-          repository: Graphify-Labs/graphify
-          ref: 2229fd5871a460d383406b889fe3ba1f7108a418
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-        with:
-          enable-cache: false
-          python-version: "3.12"
-      - name: Install the wheel with the MCP extra and a single-node graph
-        run: |
-          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
-          cd "$RUNNER_TEMP"
-          wheel=(dist/*.whl)
-          echo '{"directed":false,"multigraph":false,"graph":{},"nodes":[{"id":"a","label":"a"}],"links":[]}' > graph.json
-          for major in 1 2; do
-            uv venv "sdk$major"
-            uv pip install --python "sdk$major/bin/python" "${wheel[0]}[mcp]" "mcp==$major.*"
-            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output "sdk$major.json" \
-              --stdio -- "sdk$major/bin/python" -m graphify.serve --graph graph.json
-          done
-          jq -e '[.normalized_events[].payload.tools[]?.name] | index("query_graph") != null' sdk1.json
-          uvx --python 3.12 mcp-statecheck@0.2.0 compare sdk1.json sdk2.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: graphify-sdk-comparison
-          path: ${{ runner.temp }}/sdk*.json
-          if-no-files-found: warn
-          retention-days: 14
-
-  minimax-base:
-    runs-on: ubuntu-latest
-    timeout-minutes: 7
-    steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          persist-credentials: false
-          repository: MiniMax-AI/MiniMax-MCP
-          ref: 0856b9aef8a9d676bb63bdd6b6426d7b640a3b7a
-      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
-        with:
-          enable-cache: false
-          python-version: "3.12"
-      - name: Check framing from the installed console script
-        env:
-          PYTHONUNBUFFERED: "1"
-          MINIMAX_API_KEY: offline-test
-          MINIMAX_API_HOST: http://127.0.0.1:1
-        run: |
-          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
-          cd "$RUNNER_TEMP"
-          uv venv server
-          uv pip install --python server/bin/python dist/*.whl
-          status=0
-          uvx mcp-statecheck@0.2.0 check --output minimax.json --stdio -- server/bin/minimax-mcp || status=$?
-          test "$status" -eq 1
-          server/bin/minimax-mcp </dev/null >stdout.log
-          grep -Fx 'Starting Minimax MCP server' stdout.log
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
-        with:
-          name: minimax-base
-          path: ${{ runner.temp }}/minimax.json
-          if-no-files-found: warn
-          retention-days: 14
-
   unity:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [stock, updates-off, timer]
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          repository: CoplayDev/unity-mcp
-          ref: e73e87feeb53013995d9c63f0227fc70765daaf8
+          repository: lxingy3/unity-mcp
+          ref: 5eda5c961ce4c451f2fab5df403021cbf80b3894
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
         with:
           enable-cache: false
@@ -104,13 +29,6 @@ jobs:
           UNITY_MCP_DISABLE_TELEMETRY: "1"
           UNITY_MCP_SKIP_STARTUP_CONNECT: "1"
         run: |
-          if [[ '${{ matrix.mode }}' == timer ]]; then
-            sed -i -e 's/^    threading.Timer(1.0, _emit_startup).start()$/    startup_timer = threading.Timer(1.0, _emit_startup)\n    startup_timer.daemon = True\n    startup_timer.start()/' src/main.py
-            git diff -- src/main.py
-          fi
-          if [[ '${{ matrix.mode }}' == updates-off ]]; then
-            export FASTMCP_CHECK_FOR_UPDATES=false
-          fi
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP"
           uv venv --python 3.10 server
@@ -133,31 +51,83 @@ jobs:
           print('EOF return code',p.wait(timeout=20),'duration:',time.monotonic()-start)
           PY
           timeout 60 python measure.py
-          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output unity.json \
-            --stdio -- server/bin/mcp-for-unity --transport stdio
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 \
+            --output unity.json --stdio -- server/bin/mcp-for-unity --transport stdio
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("manage_scene") != null' unity.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: unity-${{ matrix.mode }}
+          name: unity-wheel
           path: ${{ runner.temp }}/unity.json
           if-no-files-found: warn
           retention-days: 14
 
-  graphify-checks:
+  lifecycle:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.14"]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          fetch-depth: 0
-          repository: Graphify-Labs/graphify
-          ref: 2229fd5871a460d383406b889fe3ba1f7108a418
+          repository: lxingy3/unity-mcp
+          ref: 5eda5c961ce4c451f2fab5df403021cbf80b3894
+          fetch-depth: 2
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: ${{ matrix.python-version }}
+      - name: Verify the new test detects the old lifetime
+        working-directory: Server
+        run: |
+          uv sync --locked --extra dev --python ${{ matrix.python-version }}
+          git show HEAD^:Server/src/main.py > src/main.py
+          result=0
+          uv run pytest tests/integration/test_startup_telemetry.py -q --tb=short > "$RUNNER_TEMP/control.log" 2>&1 || result=$?
+          cat "$RUNNER_TEMP/control.log"
+          git show HEAD:Server/src/main.py > src/main.py
+          test "$result" -eq 1
+          grep -F "Expected 'cancel' to be called once" "$RUNNER_TEMP/control.log"
+      - name: Check cancellation with and without startup discovery
+        if: success() || failure()
+        working-directory: Server
+        run: uv run pytest tests/integration/test_startup_telemetry.py -q
+      - name: Run the server and workflow tests
+        if: success() || failure()
+        working-directory: Server
+        run: |
+          uv run pytest tests/ -q --tb=short
+          uv run python -m pytest "$GITHUB_WORKSPACE/tools/tests/" -q --tb=short
+
+  duckduckgo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: nickclyde/duckduckgo-mcp-server
+          ref: 8182af3f2295017ca90527a924f48147fbf18d5b
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
         with:
           enable-cache: false
           python-version: "3.12"
-      - run: uv sync --all-extras --frozen
-      - run: TMPDIR=/dev/shm uv run --frozen pytest tests/ -q --tb=short -n auto -m "not serial"
-      - if: success() || failure()
-        run: uv run --frozen pytest tests/ -q --tb=short -m serial
+      - run: uv sync --python 3.12
+      - run: uv run python -m pytest src/duckduckgo_mcp_server/ -q
+      - name: Discover tools from the installed search server
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 45 --output search.json --stdio -- \
+            uv run --python 3.12 --isolated --no-project --with dist/*.whl duckduckgo-mcp-server
+          jq -e '[.normalized_events[].payload.tools[]?.name] | contains(["search", "fetch_content"])' search.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: search-wheel
+          path: ${{ runner.temp }}/search.json
+          if-no-files-found: warn
+          retention-days: 14
