@@ -88,8 +88,8 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
-          repository: CoplayDev/unity-mcp
-          ref: e73e87feeb53013995d9c63f0227fc70765daaf8
+          repository: lxingy3/unity-mcp
+          ref: 5eda5c961ce4c451f2fab5df403021cbf80b3894
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
         with:
           enable-cache: false
@@ -154,10 +154,6 @@ jobs:
   graphify:
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        sdk: [1, 2]
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -172,18 +168,57 @@ jobs:
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP"
-          uv venv server
           wheel=(dist/*.whl)
-          uv pip install --python server/bin/python "${wheel[0]}[mcp]" "mcp==${{ matrix.sdk }}.*"
           echo '{"directed":false,"multigraph":false,"graph":{},"nodes":[{"id":"a","label":"a"}],"links":[]}' > graph.json
-          uvx mcp-statecheck@0.2.0 check --timeout 30 --output graphify.json \
-            --stdio -- server/bin/python -m graphify.serve --graph graph.json
-          jq -e '[.normalized_events[].payload.tools[]?.name] | index("query_graph") != null' graphify.json
+          for major in 1 2; do
+            uv venv "sdk$major"
+            uv pip install --python "sdk$major/bin/python" "${wheel[0]}[mcp]" "mcp==$major.*"
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output "sdk$major.json" \
+              --stdio -- "sdk$major/bin/graphify-mcp" --graph graph.json
+          done
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("query_graph") != null' sdk1.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare sdk1.json sdk2.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: graphify-sdk-${{ matrix.sdk }}
-          path: ${{ runner.temp }}/graphify.json
+          name: graphify-sdk-comparison
+          path: ${{ runner.temp }}/sdk*.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  graphify-history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - name: Reproduce the pre-compatibility wheel on both SDK majors
+        working-directory: ${{ runner.temp }}
+        run: |
+          echo '{"directed":false,"multigraph":false,"graph":{},"nodes":[{"id":"a","label":"a"}],"links":[]}' > graph.json
+          for sdk in 1.29.0 2.0.0; do
+            uv venv "sdk$sdk"
+            uv pip install --python "sdk$sdk/bin/python" "graphifyy[mcp]==0.9.29" "mcp==$sdk"
+            status=0
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output "old-$sdk.json" \
+              --stdio -- "sdk$sdk/bin/graphify-mcp" --graph graph.json || status=$?
+            if [[ "$sdk" == 1.29.0 ]]; then
+              test "$status" -eq 0
+              jq -e '[.normalized_events[].payload.tools[]?.name] | index("query_graph") != null' "old-$sdk.json"
+            else
+              test "$status" -eq 2
+              if "sdk$sdk/bin/graphify-mcp" --graph graph.json </dev/null 2>startup.log; then exit 1; fi
+              cat startup.log
+              grep -F "object has no attribute 'list_tools'" startup.log
+            fi
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: graphify-history
+          path: ${{ runner.temp }}/old-*.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -222,7 +257,7 @@ jobs:
           status=0
           uvx mcp-statecheck@0.2.0 check --output pal.json --stdio -- server/bin/pal-mcp-server || status=$?
           if [[ '${{ matrix.revision }}' == main ]]; then
-            test "$status" -ne 0
+            test "$status" -eq 2
             if server/bin/python -c "import server" 2>import.log; then exit 1; fi
             grep -F "object has no attribute 'list_tools'" import.log
           else
@@ -271,7 +306,8 @@ jobs:
           status=0
           uvx mcp-statecheck@0.2.0 check --output minimax.json --stdio -- server/bin/minimax-mcp || status=$?
           if [[ '${{ matrix.revision }}' == main ]]; then
-            test "$status" -ne 0
+            test "$status" -eq 1
+            jq -e '.failure.kind == "transport.stdio_invalid_message"' minimax.json
             server/bin/minimax-mcp </dev/null >stdout.log
             grep -Fx 'Starting Minimax MCP server' stdout.log
           else
@@ -303,8 +339,8 @@ jobs:
         run: |
           uv build --wheel --out-dir "$RUNNER_TEMP/dist"
           cd "$RUNNER_TEMP"
-          uvx mcp-statecheck@0.2.0 check --timeout 45 --output search.json --stdio -- \
-            uv run --isolated --no-project --with dist/*.whl duckduckgo-mcp-server
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 45 --output search.json --stdio -- \
+            uv run --python 3.12 --isolated --no-project --with dist/*.whl duckduckgo-mcp-server
           jq -e '[.normalized_events[].payload.tools[]?.name] | contains(["search", "fetch_content"])' search.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
