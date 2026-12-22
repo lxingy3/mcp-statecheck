@@ -1,0 +1,41 @@
+# Checking what an MCP package actually ships
+
+A server can pass its unit tests and still fail when a client starts the installed
+command. These [four jobs](../../.github/workflows/packaged-servers.yml) build
+pinned upstream commits and use the published `mcp-statecheck@0.2.0` client.
+They exercise stdio startup and tool discovery. No tool is called.
+
+## What to look for
+
+| Package | Check | Result in [run 50971697589](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589) |
+| --- | --- | --- |
+| [Context7](https://github.com/upstash/context7/tree/40454194c400cbd1b67711362ba0e756ce74aae4) | Extract the desktop bundle outside the workspace. Compare its manifest entry point with the npm build from the same source. | [Both builds](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589/job/157358391696) listed `resolve-library-id` and `query-docs` with matching schemas. |
+| [draw.io](https://github.com/jgraph/drawio-mcp/tree/49a92fbb879509072b206e686fdd7102d0a2563e) | Install the npm tarball on Windows, including postinstall, then launch the generated `.cmd` file. | [The installed command](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589/job/157358391992) advertised nine tools, including `open_drawio_xml`. |
+| [Exa](https://github.com/exa-labs/exa-mcp-server/tree/54f2e2d196b21b4cfc6d6464aed220cdb7b16752) | Run the packed binary with and without `ENABLED_TOOLS=web_search_advanced_exa`. | [The comparison](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589/job/157358392046) found the advanced tool in place of `web_search_exa` and `web_fetch_exa`. |
+| [MCP Atlassian](https://github.com/sooperset/mcp-atlassian/tree/5828ae3da63644a42a8fb619aec197e8842b10e3) | Install a wheel without the project lockfile. Separately reproduce [#1987](https://github.com/sooperset/mcp-atlassian/issues/1987) with 0.24.5 and `markdown-to-confluence==0.6.7`. | [The fresh install](https://github.com/lxingy3/mcp-statecheck/actions/runs/50971697589/job/157358392020) listed `jira_get_issue`. The old server exited before discovery. A separate import check confirmed the missing `markdown_to_html` symbol. |
+
+## Reproduce the checks
+
+Copy [packaged-servers.yml](../../.github/workflows/packaged-servers.yml) into
+`.github/workflows/` on the default branch of a test repository with GitHub
+Actions enabled. Select **Actions → Packaged MCP servers → Run workflow**.
+The file is self-contained. It checks out the upstream projects directly and
+needs no service credentials. The jobs install and run third-party code, so use
+disposable runners. Fresh dependency resolution can change the results over time.
+
+To compare the saved reports locally, download and extract the `context7-checks`
+and `exa-checks` artifacts into the same directory. Run these commands there
+with [uv](https://docs.astral.sh/uv/) installed.
+
+```sh
+uvx --python 3.12 mcp-statecheck@0.2.0 compare npm.json mcpb.json
+uvx --python 3.12 mcp-statecheck@0.2.0 compare defaults.json exa.json
+```
+
+Expect exit code 0 for Context7 and 1 for Exa. The second command deliberately
+compares two different configurations. The Atlassian job checks for exit code 2
+from `check` on the old wheel and verifies the import failure independently.
+A failed startup cannot provide a catalog for `compare`.
+
+These runs took place in this repository. Each upstream project decides whether
+to include the corresponding check in its CI.
