@@ -1,0 +1,70 @@
+name: Browser Use stop ordering
+on:
+  push:
+    branches: [checks/browser-use-macos]
+    paths: [.github/workflows/browser-use-order.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: browser-use/browser-use
+          ref: 68dd14f0b5203a086dac0f50acee6b3322e4bd7f
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+        with:
+          enable-cache: false
+      - run: uv sync --locked --dev --all-extras --python 3.11
+      - name: Run the original test on the base commit
+        run: uv run --no-sync pytest tests/ci/test_local_browser.py::test_stop_during_launch_kills_the_browser_being_started -q
+      - name: Let stop finish terminating the fake browser between the loop guard and poll
+        if: success() || failure()
+        run: |
+          cat > tests/ci/test_stop_order.py <<'PY'
+          import threading
+          from browser_use.browser import local
+          from test_local_browser import (
+              fake_chrome,
+              test_stop_during_launch_kills_the_browser_being_started as exercise,
+          )
+
+          def test_stop_order(fake_chrome, tmp_path, monkeypatch):
+              exited, observed = threading.Event(), threading.Event()
+              get_url, kill, launch = local._ws_url, local._kill, local.LocalBrowser._launch
+
+              def pause_before_poll(*args, **kwargs):
+                  value = get_url(*args, **kwargs)
+                  assert exited.wait(10)
+                  return value
+
+              def pause_before_cleanup(*args, **kwargs):
+                  kill(*args, **kwargs)
+                  exited.set()
+                  assert observed.wait(10)
+
+              def signal_after_launch(*args, **kwargs):
+                  try:
+                      return launch(*args, **kwargs)
+                  finally:
+                      observed.set()
+
+              monkeypatch.setattr(local, "_ws_url", pause_before_poll)
+              monkeypatch.setattr(local, "_kill", pause_before_cleanup)
+              monkeypatch.setattr(local.LocalBrowser, "_launch", signal_after_launch)
+              exercise(fake_chrome, tmp_path)
+          PY
+          status=0
+          PYTHONPATH="$PWD/tests/ci" uv run --no-sync pytest tests/ci/test_stop_order.py -vv > "$RUNNER_TEMP/result.log" 2>&1 || status=$?
+          cat "$RUNNER_TEMP/result.log"
+          test "$status" -eq 1
+          grep -F 'fake-chrome-hang exited at start (code -15)' "$RUNNER_TEMP/result.log"
+          grep -F 'the browser was stopped while it started' "$RUNNER_TEMP/result.log"
+          git diff --exit-code -- browser_use tests/ci/test_local_browser.py
