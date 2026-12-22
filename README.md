@@ -65,6 +65,25 @@ Both checks follow `tools/list` cursors on the same connection without
 invoking tools. The page limit defaults to 100 and can be set with
 `--max-tool-pages`. Reaching the limit before the last page exits 2.
 
+### Check the tools a client expects
+
+An installed server can start normally and still omit a tool. Keep a reviewed
+list such as `["echo", "status", "version"]` in `tools.json` and run this from
+a source checkout with the unreleased `--expect-tools` option.
+
+```console
+uv run --locked mcp-statecheck check --expect-tools tools.json --stdio -- python server.py
+```
+
+The list must be a non-empty UTF-8 JSON array of distinct, non-blank strings.
+Each name must appear exactly once across all pages. Order is irrelevant and
+case matters. The same check works with `--url`. A mismatch exits 1 and lists
+missing, unexpected, or repeated names. Invalid input and an exhausted page
+budget exit 2. The check never calls the tools.
+
+The [TealTiger example](examples/tealtiger-mcp/) runs two server builds
+against one list and verifies the exact difference in CI.
+
 ### Compare two versions of a server
 
 Run `check` against the old and new server builds with the same authorization

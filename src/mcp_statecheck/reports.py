@@ -252,6 +252,25 @@ def _xml_text(value: object) -> str:
     )
 
 
+def tool_contract_message(evidence: Mapping[str, object]) -> str:
+    """Escape tool names, including line breaks, in a single diagnostic."""
+    return ", ".join(
+        f"{key} {json.dumps(evidence[key], ensure_ascii=True)}"
+        for key in ("missing", "unexpected", "duplicates")
+        if evidence.get(key)
+    )
+
+
+def _failure_label(failure: Mapping[str, object]) -> str:
+    kind = str(failure["kind"])
+    evidence = failure.get("evidence")
+    if kind == "contract.tool_names" and isinstance(evidence, Mapping):
+        detail = tool_contract_message(evidence)
+        if detail:
+            return f"{kind}: {detail}"
+    return kind
+
+
 def _render_junit(artifact: Artifact) -> str:
     status = _artifact_status(artifact)
     failure = artifact.get("failure")
@@ -308,7 +327,7 @@ def _render_junit(artifact: Artifact) -> str:
             case,
             "failure",
             {
-                "message": _xml_text(kind),
+                "message": _xml_text(_failure_label(failure)),
                 "type": _xml_text(kind),
             },
         )
@@ -399,7 +418,9 @@ def _render_sarif(artifact: Artifact) -> str:
         rule: dict[str, object] = {
             "defaultConfiguration": {"level": "error"},
             "fullDescription": {
-                "text": f"MCP protocol or differential failure: {kind}"
+                "text": "The server's tool names differ from the expected list."
+                if kind == "contract.tool_names"
+                else f"MCP protocol or differential failure: {kind}"
             },
             "id": kind,
             "shortDescription": {"text": kind},
@@ -423,7 +444,8 @@ def _render_sarif(artifact: Artifact) -> str:
             {
                 "level": "error",
                 "message": {
-                    "text": f"mcp-statecheck detected {kind}. Signature: {signature}."
+                    "text": f"mcp-statecheck detected {_failure_label(failure)}. "
+                    f"Signature: {signature}."
                 },
                 "partialFingerprints": {
                     "mcpStatecheckSignature/v1": signature,
@@ -582,7 +604,7 @@ def _render_html(artifact: Artifact) -> str:
             [
                 '<section class="card">',
                 "<h2>Failure</h2>",
-                f"<p><strong>Kind:</strong> <code>{_html_text(failure['kind'])}</code></p>",
+                f"<p><strong>Kind:</strong> <code>{_html_text(_failure_label(failure))}</code></p>",
                 f"<p><strong>Signature:</strong> "
                 f"<code>{_html_text(failure['signature'])}</code></p>",
                 f"<p><strong>Spec:</strong> "

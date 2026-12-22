@@ -22,6 +22,8 @@ from .catalog import (
     ToolPages,
     compare_catalogs,
     is_tool_page,
+    read_expected_tools,
+    tool_name_diff,
     tool_page_id,
     tool_page_responses,
 )
@@ -43,6 +45,7 @@ from .reports import (
     ReportError,
     artifact_status,
     load_artifact,
+    tool_contract_message,
     validate_output_paths,
     write_reports,
 )
@@ -120,6 +123,12 @@ def _parser() -> argparse.ArgumentParser:
         type=_positive_int,
         default=DEFAULT_TOOL_PAGE_LIMIT,
         help="maximum pages to read from tools/list (default: %(default)s)",
+    )
+    check.add_argument(
+        "--expect-tools",
+        type=Path,
+        metavar="FILE",
+        help="require exactly the tool names in a JSON array, each listed once",
     )
     check.add_argument("--output", type=Path, default=DEFAULT_ARTIFACT)
     _add_report_outputs(check)
@@ -751,10 +760,18 @@ def _write_check_artifact(
     transport: str,
     secret_values: Sequence[str],
     outcome: str,
+    expected_tools: frozenset[str] | None,
     cleanup: Mapping[str, object] | None = None,
     failure: Failure | None = None,
 ) -> Path:
     actions, events = _alias_tool_cursors(actions, events)
+    generation = {
+        "engine": "mcp-statecheck CLI",
+        "outcome": outcome,
+        "profile": "quick",
+    }
+    if expected_tools is not None:
+        generation["expected_tools"] = sorted(expected_tools)
     recorder = TraceRecorder(
         protocol_version=args.protocol_version,
         adapter="wire",
@@ -765,11 +782,7 @@ def _write_check_artifact(
         environment=os.environ,
         fixture_id="server-smoke",
         cleanup=cleanup,
-        generation={
-            "engine": "mcp-statecheck CLI",
-            "outcome": outcome,
-            "profile": "quick",
-        },
+        generation=generation,
     )
     for action in actions:
         recorder.record_action(action.to_dict())
@@ -806,8 +819,12 @@ def _run_check(
 ) -> int:
     try:
         transport, target, headers, secrets = _validated_target(args)
+        expected_tools = (
+            read_expected_tools(args.expect_tools) if args.expect_tools else None
+        )
         validate_output_paths(
-            source_path=args.output,
+            source_path=args.expect_tools,
+            json_path=args.output,
             junit_path=args.junit,
             sarif_path=args.sarif,
             html_path=args.html,
@@ -849,6 +866,7 @@ def _run_check(
                 transport=transport,
                 secret_values=secrets,
                 outcome="failure",
+                expected_tools=expected_tools,
                 failure=failure,
             )
         except (OSError, ReportError) as write_error:
@@ -882,6 +900,7 @@ def _run_check(
                 transport=transport,
                 secret_values=secrets,
                 outcome="infrastructure_error",
+                expected_tools=expected_tools,
             )
         except (OSError, ReportError) as write_error:
             print(f"mcp-statecheck: {_safe_message(write_error)}", file=sys.stderr)
@@ -898,6 +917,18 @@ def _run_check(
         transport=transport,
         max_tool_pages=args.max_tool_pages,
     )
+    if expected_tools is not None and failure is None and infrastructure_error is None:
+        pages = tool_page_responses(result.events)
+        diff = tool_name_diff(expected_tools, pages)
+        if any(diff.values()):
+            evidence = redact(diff, secret_values=secrets, environment=os.environ)
+            assert isinstance(evidence, dict)
+            failure = _failure(
+                kind="contract.tool_names",
+                spec_reference="--expect-tools",
+                trigger_action_id=tool_page_id(len(pages)) if pages else "discover",
+                evidence=evidence,
+            )
     events: list[Mapping[str, object]] = list(result.events)
     if infrastructure_error is not None:
         events.append(
@@ -930,6 +961,7 @@ def _run_check(
             transport=transport,
             secret_values=secrets,
             outcome=outcome,
+            expected_tools=expected_tools,
             cleanup=cleanup,
             failure=failure,
         )
@@ -943,11 +975,15 @@ def _run_check(
         )
         return 2
     if failure is not None:
+        if failure.kind == "contract.tool_names":
+            print(tool_contract_message(failure.evidence), file=sys.stderr)
         print(
             f"Check failed: {failure.kind} ({failure.signature}); wrote {path}",
             file=sys.stderr,
         )
         return 1
+    if expected_tools is not None:
+        print(f"Verified {len(expected_tools)} tool names")
     print(f"Check passed: wrote {path}")
     return 0
 

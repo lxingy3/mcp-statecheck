@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Added `check --expect-tools FILE` to verify an exact list of tool names
+  over stdio or Streamable HTTP. Mismatches appear in the CLI, JSON, JUnit,
+  SARIF, and HTML reports.
+
 ## 0.2.0 - 2026-11-27
 
 - Added `check --protocol-version 2026-07-28` over stdio and Streamable HTTP.
