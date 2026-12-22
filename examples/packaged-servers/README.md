@@ -42,5 +42,37 @@ compares two different configurations. The Atlassian job checks for exit code 2
 from `check` on the old wheel and verifies the import failure independently.
 A failed startup cannot provide a catalog for `compare`.
 
+## Why both npm install layouts matter
+
+The default npm layout can hide a missing direct dependency. In
+[n8n-mcp#1232](https://github.com/czlonkowski/n8n-mcp/issues/1232), the published
+server imports Zod, but the runtime manifest leaves it out. The
+[script](n8n-install.sh) checks the integrity of the published 2.108.0 tarball
+and makes a second copy with the single manifest edit from
+[PR #1238](https://github.com/czlonkowski/n8n-mcp/pull/1238). It starts the
+installed CLI in four fresh directories.
+
+| npm layout | Original tarball | With `zod` pinned to 3.25.76 |
+| --- | --- | --- |
+| `linked` | Missing module on startup, exit 2 | Seven tools |
+| `hoisted` | Seven tools with Zod 4.6.7 | Seven tools |
+
+In [this run](https://github.com/lxingy3/mcp-statecheck/actions/runs/50976453646/job/157373987687),
+all three successful catalogs matched. A discovery check alone cannot detect
+a handler that behaves differently with the wrong dependency version. Keep the
+version assertion as well as the isolated install.
+
+Run the [n8n-mcp install layouts workflow](../../.github/workflows/n8n-install.yml)
+with the script in the same checkout, or use a disposable Linux environment
+with Node 24.22.1, npm, Bash, jq, tar, OpenSSL and uv.
+
+```sh
+bash examples/packaged-servers/n8n-install.sh
+```
+
+The script prints its temporary directory and leaves four JSON reports there.
+The cloud job keeps those reports for 14 days. Transitive dependencies can
+change when you repeat the experiment. No n8n instance is needed.
+
 These runs took place in this repository. Each upstream project decides whether
 to include the corresponding check in its CI.

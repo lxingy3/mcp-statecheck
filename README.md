@@ -448,6 +448,14 @@ runtime authorization secret does not reach artifacts or process output:
 uv run python scripts/run_m4_acceptance.py
 ```
 
+### Test a packaged server
+
+The [packaging examples](examples/packaged-servers/) run Context7, draw.io,
+Exa, MCP Atlassian and n8n-mcp through their distributed entry points. They
+cover a Windows command shim, desktop bundle parity, tool selection and
+dependencies that disappear outside a development checkout. Each example
+runs without service credentials or tool calls.
+
 ## External server canary
 
 M5 starts with one deliberately narrow external canary. The repository pins
