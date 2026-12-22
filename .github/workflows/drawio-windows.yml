@@ -1,0 +1,54 @@
+name: draw.io installed package
+on:
+  push:
+    branches: [checks/drawio-windows]
+    paths: [.github/workflows/drawio-windows.yml]
+permissions:
+  contents: read
+jobs:
+  windows-package:
+    name: Installed @drawio/mcp (Windows, Node 22)
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          repository: lxingy3/drawio-mcp
+          ref: 12e9f1f40a2ea386916e7bf881ce50cf150a9f20
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: Install the packed tool server and check the Windows npm shim
+        working-directory: mcp-tool-server
+        shell: pwsh
+        run: |
+          $install = New-Item -ItemType Directory "$env:RUNNER_TEMP/drawio"
+          # prepack copies shared files with cp. The consumer install uses the normal Windows shell.
+          npm pack --script-shell="$env:ProgramFiles\Git\bin\bash.exe" --pack-destination $install.FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Run beside the consumer install so the check imports the SDK shipped with the server.
+          Copy-Item ../.github/scripts/check-windows-package.mjs $install.FullName
+          Set-Location $install.FullName
+          npm install --no-audit --no-fund (Get-Item *.tgz).FullName
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node check-windows-package.mjs
+
+      - name: Confirm the assertion catches a missing tool
+        shell: pwsh
+        run: |
+          Set-Location "$env:RUNNER_TEMP/drawio"
+          $source = Get-Content -Raw -LiteralPath check-windows-package.mjs
+          $source.Replace('open_drawio_xml','missing_drawio_tool') | Set-Content -LiteralPath missing.mjs -Encoding utf8
+          node missing.mjs *> missing.log
+          if ($LASTEXITCODE -ne 1) { throw "Expected the named tool check to fail" }
+          if (-not (Select-String -LiteralPath missing.log -SimpleMatch 'Missing missing_drawio_tool in the installed package' -Quiet)) {
+            Get-Content -LiteralPath missing.log
+            throw "Unexpected failure"
+          }
+          Write-Host "The installed client reported the missing tool."
+          exit 0
