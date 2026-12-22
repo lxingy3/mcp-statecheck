@@ -32,13 +32,14 @@ jobs:
           npm install --global pnpm@10
           pnpm --filter @upstash/context7-mcp... install --frozen-lockfile
           pnpm --filter @upstash/context7-mcp build
-      - name: Compare the npm and self-contained MCPB entry points
+      - name: Compare the npm entry point with the unpacked MCPB
         working-directory: packages/mcp
         run: |
-          pnpm run build:mcpb
+          npm install --global @anthropic-ai/mcpb@2.1.2
+          pnpm run pack-mcpb
           bundle=$(mktemp -d)
-          cp -R mcpb/stage/server "$bundle/"
-          entry=$(node -p "require('./mcpb/manifest.json').server.entry_point")
+          unzip -q mcpb/context7.mcpb -d "$bundle"
+          entry=$(jq -r .server.entry_point "$bundle/manifest.json")
           uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/npm.json" --stdio -- node dist/index.js
           uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/mcpb.json" --stdio -- node "$bundle/$entry"
           uvx --python 3.12 mcp-statecheck@0.2.0 compare "$RUNNER_TEMP/npm.json" "$RUNNER_TEMP/mcpb.json"
@@ -80,6 +81,9 @@ jobs:
           npm install --no-audit --no-fund (Get-Item *.tgz).FullName
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 20 --output "$env:RUNNER_TEMP/drawio.json" --stdio -- cmd.exe /d /c node_modules\.bin\drawio-mcp.cmd
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $tools = (Get-Content "$env:RUNNER_TEMP/drawio.json" -Raw | ConvertFrom-Json).normalized_events.payload.tools
+          if ($tools.name -notcontains 'open_drawio_xml') { throw 'Missing open_drawio_xml in the installed package' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -119,12 +123,20 @@ jobs:
           bin=$(node -p "require('./package.json').bin['exa-mcp-server']")
           uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/exa.json" --stdio -- "./$bin"
           jq -e '[.normalized_events[].payload.tools[]?.name] == ["web_search_advanced_exa"]' "$RUNNER_TEMP/exa.json"
+          unset ENABLED_TOOLS
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/defaults.json" --stdio -- "./$bin"
+          status=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare "$RUNNER_TEMP/defaults.json" "$RUNNER_TEMP/exa.json" > "$RUNNER_TEMP/selection.json" || status=$?
+          test "$status" = 1
+          jq -e '.added == ["web_search_advanced_exa"] and (.removed | index("web_search_exa") != null)' "$RUNNER_TEMP/selection.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: exa-checks
           path: |
             ${{ runner.temp }}/exa.json
+            ${{ runner.temp }}/defaults.json
+            ${{ runner.temp }}/selection.json
           if-no-files-found: warn
           retention-days: 14
 
@@ -154,11 +166,23 @@ jobs:
           uv pip install --python server/bin/python dist/*.whl
           uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output jira.json --stdio -- server/bin/mcp-atlassian
           jq -e '[.normalized_events[].payload.tools[]?.name] == ["jira_get_issue"]' jira.json
+      - name: Reproduce the import failure from issue 1987 on the old wheel
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv --python 3.12 previous
+          uv pip install --python previous/bin/python 'mcp-atlassian==0.24.5' 'markdown-to-confluence==0.6.7'
+          status=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output previous.json --stdio -- previous/bin/mcp-atlassian || status=$?
+          test "$status" = 2
+          jq -e '.generation.outcome == "infrastructure_error"' previous.json
+          previous/bin/mcp-atlassian --help > cli.log 2>&1 && exit 1
+          grep -F "cannot import name 'markdown_to_html'" cli.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: atlassian-checks
           path: |
             ${{ runner.temp }}/jira.json
+            ${{ runner.temp }}/previous.json
           if-no-files-found: warn
           retention-days: 14
