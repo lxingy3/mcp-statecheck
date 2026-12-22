@@ -1,0 +1,165 @@
+name: Installed MCP servers
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [examples/installed-servers]
+    paths: [.github/workflows/installed-servers.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  agent-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - name: Install both npm packages with lifecycle scripts disabled
+        run: |
+          npm install -g --omit=optional --ignore-scripts agent-browser@0.45.1 @agent-browser/cli-linux-x64-gnu@0.45.1
+          agent-browser --version
+          agent-browser --version
+      - name: Read the full catalog from the linked executable
+        run: |
+          pipx run --spec mcp-statecheck==0.2.0 mcp-statecheck check \
+            --output "$RUNNER_TEMP/browser.json" --stdio -- agent-browser mcp --tools all
+          jq -e '
+            [.normalized_events[].payload.tools | arrays] as $pages |
+            [$pages[][].name] as $names |
+            ($pages | length) > 1 and
+            ($names | length) == ($names | unique | length) and
+            ($names | index("agent_browser_open")) != null
+          ' "$RUNNER_TEMP/browser.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: agent-browser
+          path: ${{ runner.temp }}/browser.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  unity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: CoplayDev/unity-mcp
+          ref: e73e87feeb53013995d9c63f0227fc70765daaf8
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - name: Check the wheel outside the source tree
+        working-directory: Server
+        env:
+          UNITY_MCP_DISABLE_TELEMETRY: "1"
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 \
+            --output unity.json --stdio -- uv run --isolated --no-project \
+            --with dist/*.whl mcp-for-unity --transport stdio
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("manage_scene") != null' unity.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: unity-wheel
+          path: ${{ runner.temp }}/unity.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  freecad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - sdk: 1
+            mcp-requirement: "mcp[cli]>=1.28.1,<2"
+          - sdk: 2
+            mcp-requirement: "mcp[cli]>=2,<3"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: neka-nat/freecad-mcp
+          ref: 987dfb4b929535db18e69bd5b714b905e94e9af4
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - run: uv run --locked python -m compileall -q src addon
+      - run: uv run --locked --with '${{ matrix.mcp-requirement }}' pytest -q
+      - name: Discover document tools without a running FreeCAD instance
+        run: |
+          uvx mcp-statecheck@0.2.0 check --timeout 30 --output "$RUNNER_TEMP/freecad.json" \
+            --stdio -- uv run --locked --with '${{ matrix.mcp-requirement }}' freecad-mcp
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("list_documents") != null' "$RUNNER_TEMP/freecad.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: freecad-sdk-${{ matrix.sdk }}
+          path: ${{ runner.temp }}/freecad.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  pal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: main
+            sha: 7afc7c1cc96e23992c8f105f960132c657883bb1
+          - revision: pr-482
+            sha: a817eac4a57f355fe859a3eaf7b1e3650aad664e
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: BeehiveInnovations/pal-mcp-server
+          ref: ${{ matrix.sha }}
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+          python-version: "3.12"
+      - name: Resolve the dependencies declared by the wheel
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+          uv venv "$RUNNER_TEMP/server"
+          uv pip install --python "$RUNNER_TEMP/server/bin/python" "$RUNNER_TEMP"/dist/*.whl
+          uv pip show --python "$RUNNER_TEMP/server/bin/python" mcp
+      - name: Check startup with a local provider address and no API keys
+        working-directory: ${{ runner.temp }}
+        env:
+          CUSTOM_API_URL: http://127.0.0.1:1/v1
+        run: |
+          status=0
+          uvx mcp-statecheck@0.2.0 check --output pal.json --stdio -- server/bin/pal-mcp-server || status=$?
+          if [[ '${{ matrix.revision }}' == main ]]; then
+            test "$status" -ne 0
+            if server/bin/python -c "import server" 2>import.log; then exit 1; fi
+            grep -F "object has no attribute 'list_tools'" import.log
+          else
+            test "$status" -eq 0
+            jq -e '[.normalized_events[].payload.tools[]?.name] | index("chat") != null' pal.json
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: pal-${{ matrix.revision }}
+          path: ${{ runner.temp }}/pal.json
+          if-no-files-found: warn
+          retention-days: 14
