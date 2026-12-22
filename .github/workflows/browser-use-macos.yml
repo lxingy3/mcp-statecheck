@@ -1,0 +1,41 @@
+name: Browser Use macOS comparison
+on:
+  push:
+    branches: [checks/browser-use-macos]
+    paths: [.github/workflows/browser-use-macos.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: macos-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - revision: base
+            repo: browser-use/browser-use
+            sha: 68dd14f0b5203a086dac0f50acee6b3322e4bd7f
+          - revision: head
+            repo: lxingy3/browser-use
+            sha: 5e3c33855cdf7882178633adb1cb0afc71e09154
+    name: ${{ matrix.revision }} (macOS, Python 3.11)
+    env:
+      ANONYMIZED_TELEMETRY: 'false'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
+      - run: uv sync --locked --dev --all-extras --python 3.11
+      - name: Check stop during launch
+        run: uv run --no-sync pytest tests/ci/test_local_browser.py::test_stop_during_launch_kills_the_browser_being_started -q
+      - name: Run the macOS unit job
+        if: success() || failure()
+        run: uv run --no-sync pytest tests -m "not chrome" -n auto
