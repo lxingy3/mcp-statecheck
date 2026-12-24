@@ -1,16 +1,58 @@
-"""Compare the tool catalogs recorded by successful quick checks."""
+"""Validate tool catalogs and compare successful quick checks."""
 
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .model import MODERN_PROTOCOL_VERSIONS, PROTOCOL_VERSIONS
 from .reports import Artifact, ReportError
 
 SCHEMA_FIELDS = ("inputSchema", "outputSchema")
 DEFAULT_TOOL_PAGE_LIMIT = 100
+
+
+def read_expected_tools(path: Path) -> frozenset[str]:
+    """Read a reviewed list of names before connecting to the server."""
+    try:
+        names = json.loads(path.read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        raise ValueError(f"cannot read --expect-tools file: {exc.strerror}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("--expect-tools requires valid UTF-8 JSON") from exc
+    if not isinstance(names, list) or not names:
+        raise ValueError("--expect-tools requires a non-empty JSON array")
+    for name in names:
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("--expect-tools requires non-blank tool names")
+        try:
+            name.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise ValueError("--expect-tools requires valid Unicode names") from exc
+    expected = frozenset(names)
+    if len(expected) != len(names):
+        raise ValueError("--expect-tools contains duplicate names")
+    return expected
+
+
+def tool_name_diff(
+    expected: frozenset[str], pages: Sequence[Mapping[str, object]]
+) -> dict[str, list[str]]:
+    """Count names on validated pages before redaction or deduplication."""
+    counts = Counter(
+        tool["name"]
+        for page in pages
+        if page.get("outcome") == "success"
+        for tool in page["payload"]["tools"]
+    )
+    return {
+        "missing": sorted(expected - counts.keys()),
+        "unexpected": sorted(counts.keys() - expected),
+        "duplicates": sorted(name for name, count in counts.items() if count > 1),
+    }
 
 
 def tool_page_id(page: int) -> str:

@@ -5,6 +5,12 @@
 - `compare --tool NAME` limits catalog review to the selected tools. Repeat
   the flag for multiple names. Add `--details` to report JSON Pointer paths
   for changes inside input and output schemas.
+- Added `check --expect-tools FILE` to verify an exact list of tool names
+  over stdio or Streamable HTTP. Mismatches appear in the CLI, JSON, JUnit,
+  SARIF, and HTML reports.
+- Added a [Playwright MCP upgrade check](benchmarks/external/playwright-mcp/)
+  that verifies the same 29 names across two releases, repeats the baseline
+  and reports schema changes for each client.
 
 ## 0.2.0 - 2026-11-27
 

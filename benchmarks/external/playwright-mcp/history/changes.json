@@ -1,0 +1,185 @@
+{
+  "79-to-80": {
+    "added": [],
+    "removed": [],
+    "details": {}
+  },
+  "80-to-81": {
+    "added": [
+      "browser_webmcp_call",
+      "browser_webmcp_list"
+    ],
+    "removed": [],
+    "details": {
+      "browser_console_messages": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_evaluate": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_network_request": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_network_requests": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_run_code_unsafe": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_snapshot": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      },
+      "browser_take_screenshot": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/filename/description"
+        ],
+        "removed": []
+      }
+    }
+  },
+  "81-to-82": {
+    "added": [
+      "browser_emulate_media"
+    ],
+    "removed": [
+      "browser_webmcp_call",
+      "browser_webmcp_list"
+    ],
+    "details": {}
+  },
+  "82-to-83": {
+    "added": [],
+    "removed": [],
+    "details": {
+      "browser_find": {
+        "added": [
+          "/inputSchema/properties/filename"
+        ],
+        "changed": [],
+        "removed": []
+      },
+      "browser_wait_for": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/time/description"
+        ],
+        "removed": []
+      }
+    }
+  },
+  "83-to-84": {
+    "added": [],
+    "removed": [],
+    "details": {
+      "browser_find": {
+        "added": [
+          "/inputSchema/properties/maxResults"
+        ],
+        "changed": [],
+        "removed": []
+      },
+      "browser_network_requests": {
+        "added": [
+          "/inputSchema/properties/all"
+        ],
+        "changed": [],
+        "removed": []
+      },
+      "browser_tabs": {
+        "added": [
+          "/inputSchema/properties/isolatedContext"
+        ],
+        "changed": [],
+        "removed": []
+      },
+      "browser_wait_for": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/time/description"
+        ],
+        "removed": []
+      }
+    }
+  },
+  "84-to-85": {
+    "added": [],
+    "removed": [],
+    "details": {}
+  },
+  "85-to-86": {
+    "added": [],
+    "removed": [],
+    "details": {}
+  },
+  "86-to-87": {
+    "added": [],
+    "removed": [],
+    "details": {
+      "browser_evaluate": {
+        "added": [
+          "/inputSchema/properties/format"
+        ],
+        "changed": [],
+        "removed": []
+      },
+      "browser_route": {
+        "added": [
+          "/inputSchema/properties/abort",
+          "/inputSchema/properties/allowOrigin",
+          "/inputSchema/properties/bodyFile",
+          "/inputSchema/properties/resourceType",
+          "/inputSchema/properties/upstream"
+        ],
+        "changed": [
+          "/inputSchema/properties/headers/description"
+        ],
+        "removed": []
+      },
+      "browser_take_screenshot": {
+        "added": [
+          "/inputSchema/properties/omitBackground"
+        ],
+        "changed": [],
+        "removed": []
+      }
+    }
+  },
+  "87-to-88": {
+    "added": [],
+    "removed": [],
+    "details": {
+      "browser_network_requests": {
+        "added": [],
+        "changed": [
+          "/inputSchema/properties/all/description"
+        ],
+        "removed": []
+      }
+    }
+  }
+}

@@ -65,6 +65,25 @@ Both checks follow `tools/list` cursors on the same connection without
 invoking tools. The page limit defaults to 100 and can be set with
 `--max-tool-pages`. Reaching the limit before the last page exits 2.
 
+### Check the tools a client expects
+
+An installed server can start normally and still omit a tool. Keep a reviewed
+list such as `["echo", "status", "version"]` in `tools.json` and run this from
+a source checkout with the unreleased `--expect-tools` option.
+
+```console
+uv run --locked mcp-statecheck check --expect-tools tools.json --stdio -- python server.py
+```
+
+The list must be a non-empty UTF-8 JSON array of distinct, non-blank strings.
+Each name must appear exactly once across all pages. Order is irrelevant and
+case matters. The same check works with `--url`. A mismatch exits 1 and lists
+missing, unexpected, or repeated names. Invalid input and an exhausted page
+budget exit 2. The check never calls the tools.
+
+The [TealTiger example](examples/tealtiger-mcp/) runs two server builds
+against one list and verifies the exact difference in CI.
+
 ### Compare two versions of a server
 
 Run `check` against the old and new server builds with the same authorization
@@ -96,15 +115,37 @@ or disappearing exits 1. A name absent from both catalogs exits 2, which
 catches typos and disabled capabilities. Changes to unselected tools leave
 the result alone. Changes to the server's tools capability always count.
 
-For a [reproducible client upgrade](benchmarks/external/playwright-mcp/),
-run `uv run --locked python scripts/run_playwright_upgrade.py`. It checks
-Playwright MCP 0.0.86 and 0.0.87 with two capability profiles and saves
-the snapshots and scoped comparisons for offline review.
-
 The comparison ignores tool descriptions, tool order, and JSON object key
 order. It compares schema structure as saved in the redacted artifacts. For
 example, rearranging an enum array can register as a change even if both
 schemas accept the same inputs.
+
+### Playwright MCP upgrade example
+
+Playwright MCP 0.0.86 and 0.0.87 expose the same **29 tool names** with
+`--caps=network`. Three input schemas change. Which ones affect your client?
+
+| Tools compared | Result |
+| --- | --- |
+| All 29 after restarting 0.0.86 | Match |
+| All 29 after upgrading to 0.0.87 | Changes to `browser_evaluate`, `browser_take_screenshot` and `browser_route` |
+| `browser_navigate` and `browser_snapshot` after upgrading | Match |
+| `browser_route` after upgrading | Five new input properties and an updated description for `headers` |
+
+Run the example from a checkout with uv, Node.js 24.14.1 and npm.
+
+```sh
+uv run --locked python scripts/run_playwright_upgrade.py --output artifacts/tmp/playwright-contract
+```
+
+The script checks both published packages against a reviewed list, then
+compares their schemas without opening a browser. The
+[walkthrough](benchmarks/external/playwright-mcp/) shows the exact paths
+and how to repeat a client-specific comparison offline.
+
+Across [ten consecutive Playwright MCP releases](benchmarks/external/playwright-mcp/history/),
+four of nine upgrades kept every tool name but changed input schemas.
+Three added parameters. One changed only a description.
 
 ## What works today
 
