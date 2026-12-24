@@ -138,6 +138,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     compare.add_argument("baseline", type=Path)
     compare.add_argument("current", type=Path)
+    compare.add_argument(
+        "--tool",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="limit the comparison to an exact tool name (repeatable)",
+    )
+    compare.add_argument(
+        "--details",
+        action="store_true",
+        help="include JSON Pointer paths for changes within tool schemas",
+    )
 
     matrix = subparsers.add_parser(
         "matrix",
@@ -994,7 +1006,9 @@ def _run_compare(args: argparse.Namespace) -> int:
     try:
         baseline = load_artifact(args.baseline, environment=os.environ)
         current = load_artifact(args.current, environment=os.environ)
-        diff = compare_catalogs(baseline, current)
+        diff = compare_catalogs(
+            baseline, current, tools=args.tool, details=args.details
+        )
     except ReportError as exc:
         print(f"mcp-statecheck: {_safe_message(exc)}", file=sys.stderr)
         return 2

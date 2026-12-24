@@ -88,7 +88,7 @@ class _Catalog:
     protocol_version: str
     transport: str
     tools_declared: bool
-    schemas: dict[str, dict[str, str]]
+    schemas: dict[str, dict[str, object]]
 
 
 def _read_catalog(artifact: Artifact) -> _Catalog:
@@ -192,17 +192,49 @@ def _read_catalog(artifact: Artifact) -> _Catalog:
     if pages.next_cursor is not None:
         raise ReportError("incomplete tool catalog; run check to capture every page")
     schemas = {
-        name: {
-            field: json.dumps(tool[field], sort_keys=True, allow_nan=False)
-            for field in SCHEMA_FIELDS
-            if field in tool
-        }
+        name: {field: tool[field] for field in SCHEMA_FIELDS if field in tool}
         for name, tool in pages.tools.items()
     }
     return _Catalog(version, transport, tools_declared, schemas)
 
 
-def compare_catalogs(baseline: Artifact, current: Artifact) -> dict:
+def _same_json(before: object, after: object) -> bool:
+    # Python equates True and 1, even inside lists.
+    return json.dumps(before, sort_keys=True, allow_nan=False) == json.dumps(
+        after, sort_keys=True, allow_nan=False
+    )
+
+
+def _schema_paths(
+    before: dict[str, object], after: dict[str, object]
+) -> dict[str, list[str]]:
+    """Return JSON Pointers relative to the tool, treating arrays as one value."""
+    paths: dict[str, list[str]] = {"added": [], "removed": [], "changed": []}
+
+    def visit(left: dict, right: dict, parent: str) -> None:
+        for key in sorted(left.keys() | right.keys()):
+            token = key.replace("~", "~0").replace("/", "~1")
+            path = f"{parent}/{token}"
+            if key not in left:
+                paths["added"].append(path)
+            elif key not in right:
+                paths["removed"].append(path)
+            elif isinstance(left[key], dict) and isinstance(right[key], dict):
+                visit(left[key], right[key], path)
+            elif not _same_json(left[key], right[key]):
+                paths["changed"].append(path)
+
+    visit(before, after, "")
+    return paths
+
+
+def compare_catalogs(
+    baseline: Artifact,
+    current: Artifact,
+    *,
+    tools: Sequence[str] = (),
+    details: bool = False,
+) -> dict:
     """Compare saved input and output schemas without contacting either server."""
     try:
         before = _read_catalog(baseline)
@@ -217,19 +249,32 @@ def compare_catalogs(baseline: Artifact, current: Artifact) -> dict:
     if before.transport != after.transport:
         raise ReportError("checks used different transports")
 
-    added = sorted(after.schemas.keys() - before.schemas.keys())
-    removed = sorted(before.schemas.keys() - after.schemas.keys())
-    changed = {
-        name: [
+    # Validate both complete catalogs before narrowing the comparison.
+    names = before.schemas.keys() | after.schemas.keys()
+    if tools:
+        selected = set(tools)
+        unknown = selected - names
+        if unknown:
+            raise ReportError(
+                f"tools absent from both catalogs: {json.dumps(sorted(unknown))}"
+            )
+        names = selected
+
+    added = sorted(names - before.schemas.keys())
+    removed = sorted(names - after.schemas.keys())
+    changed = {}
+    for name in sorted(names & before.schemas.keys() & after.schemas.keys()):
+        fields = [
             field
             for field in SCHEMA_FIELDS
-            if before.schemas[name].get(field) != after.schemas[name].get(field)
+            if not _same_json(
+                before.schemas[name].get(field), after.schemas[name].get(field)
+            )
         ]
-        for name in sorted(before.schemas.keys() & after.schemas.keys())
-        if before.schemas[name] != after.schemas[name]
-    }
+        if fields:
+            changed[name] = fields
     capability_changed = before.tools_declared != after.tools_declared
-    return {
+    result = {
         "schema_version": 1,
         "protocol_version": after.protocol_version,
         "transport": after.transport,
@@ -241,3 +286,11 @@ def compare_catalogs(baseline: Artifact, current: Artifact) -> dict:
         if added or removed or changed or capability_changed
         else "match",
     }
+    if tools:
+        result["selected_tools"] = sorted(names)
+    if details:
+        result["details"] = {
+            name: _schema_paths(before.schemas[name], after.schemas[name])
+            for name in changed
+        }
+    return result

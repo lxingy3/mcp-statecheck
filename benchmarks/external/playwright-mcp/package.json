@@ -1,0 +1,12 @@
+{
+  "name": "mcp-statecheck-playwright-upgrade",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": "24.14.1"
+  },
+  "dependencies": {
+    "baseline": "npm:@playwright/mcp@0.0.86",
+    "candidate": "npm:@playwright/mcp@0.0.87"
+  }
+}

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `compare --tool NAME` limits catalog review to the selected tools. Repeat
+  the flag for multiple names. Add `--details` to report JSON Pointer paths
+  for changes inside input and output schemas.
+
 ## 0.2.0 - 2026-11-27
 
 - Added `check --protocol-version 2026-07-28` over stdio and Streamable HTTP.
