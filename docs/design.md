@@ -253,8 +253,9 @@ and calls the same CLI without shell interpolation. Pull request CI covers
 Ubuntu and Windows, including isolated wheel/sdist imports, installed-console
 stdio and localhost Streamable HTTP checks, four report formats per transport,
 independent HTTP session/listener/process cleanup evidence, and the local
-Action. The same clean-package gate runs on scheduled macOS CI. Its installed
-matrix execution replaces a duplicate source-tree matrix run.
+Action. The same clean-package gate runs nightly on Ubuntu and weekly on
+macOS. Its installed matrix execution replaces a duplicate source-tree
+matrix run.
 
 The controlled peer, matrix orchestrator, adapters, manifests, lockfiles, and
 canonical benchmark are package-owned. Matrix preparation copies only the
