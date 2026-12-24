@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `compare --tool NAME` limits catalog review to the selected tools. Repeat
+  the flag for multiple names. Add `--details` to report JSON Pointer paths
+  for changes inside input and output schemas.
 - Added `check --expect-tools FILE` to verify an exact list of tool names
   over stdio or Streamable HTTP. Mismatches appear in the CLI, JSON, JUnit,
   SARIF, and HTML reports.
