@@ -40,6 +40,20 @@ jobs:
           name: playwright-upgrade-${{ runner.os }}
           path: ${{ runner.temp }}/playwright-upgrade/*.json
           if-no-files-found: error
+      - name: Compare ten Playwright MCP releases
+        id: history
+        if: runner.os == 'Linux'
+        timeout-minutes: 7
+        run: >-
+          uv run --locked python scripts/run_playwright_upgrade.py
+          --history --output "${{ runner.temp }}/playwright-history"
+      - name: Upload Playwright MCP release comparisons
+        if: always() && (steps.history.outcome == 'success' || steps.history.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-history
+          path: ${{ runner.temp }}/playwright-history/*.json
+          if-no-files-found: error
       - run: >-
           uv run python scripts/run_m1_acceptance.py
           --output "${{ runner.temp }}/m1"

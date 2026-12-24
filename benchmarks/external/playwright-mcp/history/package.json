@@ -1,0 +1,20 @@
+{
+  "name": "playwright-mcp-release-sample",
+  "version": "0.0.0",
+  "private": true,
+  "engines": {
+    "node": "24.14.1"
+  },
+  "dependencies": {
+    "release-79": "npm:@playwright/mcp@0.0.79",
+    "release-80": "npm:@playwright/mcp@0.0.80",
+    "release-81": "npm:@playwright/mcp@0.0.81",
+    "release-82": "npm:@playwright/mcp@0.0.82",
+    "release-83": "npm:@playwright/mcp@0.0.83",
+    "release-84": "npm:@playwright/mcp@0.0.84",
+    "release-85": "npm:@playwright/mcp@0.0.85",
+    "release-86": "npm:@playwright/mcp@0.0.86",
+    "release-87": "npm:@playwright/mcp@0.0.87",
+    "release-88": "npm:@playwright/mcp@0.0.88"
+  }
+}

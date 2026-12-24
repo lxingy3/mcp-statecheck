@@ -143,6 +143,10 @@ compares their schemas without opening a browser. The
 [walkthrough](benchmarks/external/playwright-mcp/) shows the exact paths
 and how to repeat a client-specific comparison offline.
 
+Across [ten consecutive Playwright MCP releases](benchmarks/external/playwright-mcp/history/),
+four of nine upgrades kept every tool name but changed input schemas.
+Three added parameters. One changed only a description.
+
 ## What works today
 
 | Area | Current implementation |

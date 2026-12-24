@@ -7,6 +7,9 @@ A client that only navigates and takes snapshots sees no schema changes.
 A client that builds requests for `browser_route` has five new input
 properties to review.
 
+For a wider sample, see the [ten-release comparison](history/). It
+includes ten same-version controls and nine adjacent upgrades.
+
 ## Run the check
 
 Use a checkout of this repository with uv, Python 3.12, Node.js 24.14.1 and
