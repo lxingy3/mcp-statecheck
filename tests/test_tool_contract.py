@@ -194,3 +194,46 @@ def test_output_cannot_overwrite_the_contract(tmp_path, option):
     assert exc.value.code == 2
     assert json.loads(source.read_bytes()) == ["echo"]
     assert not (tmp_path / "run.json").exists()
+
+
+@pytest.mark.parametrize("protocol", ["2025-11-25", MODERN])
+def test_matching_names_can_hide_a_last_page_schema_change(
+    tmp_path, capsys, monkeypatch, protocol
+):
+    args = check_args(tmp_path, ["version", "status", "echo"])
+    mode = "sdk-modern-paged" if protocol == MODERN else "sdk-paged"
+    respond = PeerState.handle_stdio
+
+    def handle(self, message):
+        replies = respond(self, message)
+        if message["method"] == "tools/list":
+            for tool in replies[0]["result"]["tools"]:
+                if tool["name"] == "version":
+                    tool["inputSchema"]["properties"] = {
+                        "path/name~id": {"type": field_type}
+                    }
+        return replies
+
+    monkeypatch.setattr(PeerState, "handle_stdio", handle)
+    paths = []
+    for field_type in ("string", "integer"):
+        with ControlledHTTPPeer(mode, protocol_version=protocol) as peer:
+            assert (
+                cli.main([*args, "--protocol-version", protocol, "--url", peer.url])
+                == 0
+            )
+            assert peer.state.post_methods.count("tools/list") == 3
+            assert "tools/call" not in peer.state.post_methods
+        path = tmp_path / f"{field_type}.json"
+        (tmp_path / "run.json").rename(path)
+        paths.append(str(path))
+
+    capsys.readouterr()
+    assert cli.main(["compare", *paths, "--tool", "status", "--details"]) == 0
+    assert json.loads(capsys.readouterr().out)["details"] == {}
+    assert cli.main(["compare", *paths, "--tool", "version", "--details"]) == 1
+    diff = json.loads(capsys.readouterr().out)
+    assert diff["changed"] == {"version": ["inputSchema"]}
+    assert diff["details"]["version"]["changed"] == [
+        "/inputSchema/properties/path~1name~0id/type"
+    ]

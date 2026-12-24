@@ -77,39 +77,50 @@ def verify(work: Path, output: Path) -> None:
         label="install Playwright MCP releases",
     )
 
-    for profile, flags in (("default", []), ("network", ["--caps=network"])):
-        for side in ("baseline", "candidate"):
-            server = work / "node_modules" / side / "cli.js"
-            snapshot = output / f"{profile}-{side}.json"
-            _run(
-                [
-                    *CHECKER,
-                    "check",
-                    "--protocol-version",
-                    PROTOCOL,
-                    "--timeout",
-                    "10",
-                    "--output",
-                    snapshot,
-                    "--stdio",
-                    "--",
-                    node,
-                    server,
-                    "--isolated",
-                    *flags,
-                ],
-                cwd=work,
-                environment=environment,
-                timeout=45,
-                label=f"capture {profile} {side}",
-            )
+    contract = PACKAGES / "network-tools.json"
+    names = sorted(json.loads(contract.read_bytes()))
 
-    def compare(label: str, profile: str, expected: dict, *tools: str) -> None:
+    def capture(label: str, package: str, *, network: bool = False) -> Path:
+        server = work / "node_modules" / package / "cli.js"
+        snapshot = output / f"{label}.json"
+        _run(
+            [
+                *CHECKER,
+                "check",
+                "--protocol-version",
+                PROTOCOL,
+                "--timeout",
+                "10",
+                "--output",
+                snapshot,
+                *(["--expect-tools", contract] if network else []),
+                "--stdio",
+                "--",
+                node,
+                server,
+                "--isolated",
+                *(["--caps=network"] if network else []),
+            ],
+            cwd=work,
+            environment=environment,
+            timeout=45,
+            label=f"capture {label}",
+        )
+        report = json.loads(snapshot.read_bytes())
+        if any(a["method"] == "tools/call" for a in report["canonical_actions"]):
+            raise AcceptanceError(f"{label} invoked a tool")
+        if network and report["generation"].get("expected_tools") != names:
+            raise AcceptanceError(f"{label} did not check the network tool list")
+        return snapshot
+
+    def compare(
+        label: str, before: Path, after: Path, expected: dict, *tools: str
+    ) -> None:
         command = [
             *CHECKER,
             "compare",
-            output / f"{profile}-baseline.json",
-            output / f"{profile}-candidate.json",
+            before,
+            after,
             "--details",
         ]
         for tool in tools:
@@ -143,10 +154,22 @@ def verify(work: Path, output: Path) -> None:
             f"{label}: {diff['status']} (exit {result.returncode})", diff["details"]
         )
 
-    compare("default", "default", DEFAULT_CHANGES)
-    compare("network", "network", DEFAULT_CHANGES | ROUTE_CHANGES)
-    compare("navigation-client", "network", {}, "browser_navigate", "browser_snapshot")
-    compare("routing-client", "network", ROUTE_CHANGES, "browser_route")
+    compare(
+        "default",
+        capture("default-baseline", "baseline"),
+        capture("default-candidate", "candidate"),
+        DEFAULT_CHANGES,
+    )
+    before = capture("network-baseline", "baseline", network=True)
+    repeat = capture("network-repeat", "baseline", network=True)
+    compare("same-version", before, repeat, {})
+    after = capture("network-candidate", "candidate", network=True)
+    _summarize(f"All three network captures matched {len(names)} tool names", {})
+    compare("network", before, after, DEFAULT_CHANGES | ROUTE_CHANGES)
+    compare(
+        "navigation-client", before, after, {}, "browser_navigate", "browser_snapshot"
+    )
+    compare("routing-client", before, after, ROUTE_CHANGES, "browser_route")
 
 
 def main() -> int:

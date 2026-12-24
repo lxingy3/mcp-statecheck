@@ -115,15 +115,33 @@ or disappearing exits 1. A name absent from both catalogs exits 2, which
 catches typos and disabled capabilities. Changes to unselected tools leave
 the result alone. Changes to the server's tools capability always count.
 
-For a [reproducible client upgrade](benchmarks/external/playwright-mcp/),
-run `uv run --locked python scripts/run_playwright_upgrade.py`. It checks
-Playwright MCP 0.0.86 and 0.0.87 with two capability profiles and saves
-the snapshots and scoped comparisons for offline review.
-
 The comparison ignores tool descriptions, tool order, and JSON object key
 order. It compares schema structure as saved in the redacted artifacts. For
 example, rearranging an enum array can register as a change even if both
 schemas accept the same inputs.
+
+### Playwright MCP upgrade example
+
+Playwright MCP 0.0.86 and 0.0.87 expose the same **29 tool names** with
+`--caps=network`. Three input schemas change. Which ones affect your client?
+
+| Tools compared | Result |
+| --- | --- |
+| All 29 after restarting 0.0.86 | Match |
+| All 29 after upgrading to 0.0.87 | Changes to `browser_evaluate`, `browser_take_screenshot` and `browser_route` |
+| `browser_navigate` and `browser_snapshot` after upgrading | Match |
+| `browser_route` after upgrading | Five new input properties and an updated description for `headers` |
+
+Run the example from a checkout with uv, Node.js 24.14.1 and npm.
+
+```sh
+uv run --locked python scripts/run_playwright_upgrade.py --output artifacts/tmp/playwright-contract
+```
+
+The script checks both published packages against a reviewed list, then
+compares their schemas without opening a browser. The
+[walkthrough](benchmarks/external/playwright-mcp/) shows the exact paths
+and how to repeat a client-specific comparison offline.
 
 ## What works today
 
