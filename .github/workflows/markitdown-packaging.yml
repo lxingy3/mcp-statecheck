@@ -39,6 +39,13 @@ jobs:
           jq -e '[.normalized_events[].payload.tools[]?.name] | index("convert_to_markdown") != null' pip.json
           mcp-statecheck compare pip.json docker.json
 
+      - name: Run the repository checks and existing MCP tests
+        run: |
+          python -m pip install pre-commit
+          pre-commit run --all-files
+          "$RUNNER_TEMP/server/bin/pip" install pytest
+          cd packages/markitdown-mcp
+          "$RUNNER_TEMP/server/bin/python" -m pytest -q
       - name: Run the same comparison with a legacy client
         working-directory: ${{ runner.temp }}
         run: |
@@ -65,6 +72,13 @@ jobs:
             echo "::group::markitdown-mcp $version"
             uv venv --python 3.12 "$version"
             uv pip install --python "$version/bin/python" "markitdown-mcp==$version"
+            if [[ "$version" == "0.0.1a4" ]]; then
+              if ! "$version/bin/markitdown-mcp" --help >probe.txt 2>&1; then
+                grep -F "cannot import name 'eval_type_backport'" probe.txt
+                echo "The fresh 1.8.1 install did not reach the protocol. Retesting with Pydantic 2.12.5."
+                uv pip install --python "$version/bin/python" "markitdown-mcp==$version" pydantic==2.12.5
+              fi
+            fi
             "$version/bin/markitdown-mcp" --help >/dev/null
             # Use a legacy handshake as a positive control for the older distribution.
             "$version/bin/python" - "$version" <<'PY'
@@ -92,7 +106,7 @@ jobs:
               --stdio -- "$version/bin/markitdown-mcp" || code=$?
             echo "$version modern check exited $code"
             if [[ "$version" == "0.0.1a4" ]]; then
-              test "$code" -ne 0
+              test "$code" -eq 1 || test "$code" -eq 2
               jq '{failure, infrastructure_error}' "$version.json" | head -c 600
             else
               test "$code" -eq 0
