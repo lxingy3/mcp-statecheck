@@ -1,0 +1,64 @@
+name: Explain the Browser Use 1.0.7 catalog diff
+on:
+  push:
+    branches: [checks/browser-use-schema-paths]
+    paths: [.github/workflows/browser-use-schema-paths.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      ANONYMIZED_TELEMETRY: "false"
+      DO_NOT_TRACK: "1"
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: lxingy3/mcp-statecheck
+          ref: c5e71b52b099ad85f4cd1c692a00f422e890db8a
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Capture catalogs with the released 0.2.0 client
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m pip install mcp-statecheck==0.2.0 uv==0.11.28
+          cat > wheels.txt <<'VERSIONS'
+          1.0.6 a883eafad01fae091264b46c93a43073e30a989e0332c5e0955ff8f575bfe173
+          1.0.7 cf204b4b8fd6f9d93ac1bb4bdd4229675abf0a4d0396b6241889c27b0e522ba2
+          VERSIONS
+          while read -r version expected; do
+            python -m pip download -q --no-deps --only-binary=:all: -d wheels "browser-use==$version"
+            wheel=( wheels/browser_use-"$version"-*.whl )
+            echo "$expected  ${wheel[0]}" | sha256sum --check
+            uv venv --python 3.12 "$version"
+            uv pip install -q --python "$version/bin/python" "${wheel[0]}"
+            mcp-statecheck check --timeout 30 --output "$version.json" --stdio -- "$version/bin/browser-use" --mcp < /dev/null
+          done < wheels.txt
+          status=0
+          mcp-statecheck compare 1.0.6.json 1.0.7.json > release.json || status=$?
+          cat release.json
+          test "$status" -eq 1
+          jq -e '.added == [] and .removed == [] and (.changed | keys) == ["browser_exec", "browser_feedback"]' release.json
+
+      - name: Locate changes with the unreleased path and tool filters at c5e71b5
+        run: |
+          uv sync --locked --no-dev
+          checker="$GITHUB_WORKSPACE/.venv/bin/mcp-statecheck"
+          cd "$RUNNER_TEMP"
+          status=0
+          "$checker" compare 1.0.6.json 1.0.7.json --details > details.json || status=$?
+          cat details.json
+          test "$status" -eq 1
+          jq -e --slurpfile old release.json 'del(.details) == $old[0]' details.json
+          echo "paths $(jq -c .details details.json)"
+          "$checker" compare 1.0.6.json 1.0.7.json --tool browser_screenshot --tool browser_login --details
+          status=0
+          "$checker" compare 1.0.6.json 1.0.7.json --tool browser_exec --details > exec.json || status=$?
+          test "$status" -eq 1
+          jq -e '(.changed | keys) == ["browser_exec"]' exec.json
