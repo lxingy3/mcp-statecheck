@@ -1,0 +1,82 @@
+name: Compare released Browser Use wheels
+on:
+  push:
+    branches: [checks/browser-use-releases]
+    paths: [.github/workflows/browser-use-releases.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  catalogs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ANONYMIZED_TELEMETRY: "false"
+      DO_NOT_TRACK: "1"
+      PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      UV_NO_PROGRESS: "1"
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Check both flags and repeat discovery in isolated environments
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          python -m pip install --disable-pip-version-check mcp-statecheck==0.2.0 uv==0.11.28
+          # Non-yanked stable 1.0 wheels available on PyPI on 2026-12-25.
+          # Pin the wheels, resolve each one's runtime requirements independently.
+          cat > wheels.txt <<'VERSIONS'
+          1.0.0 21d30041c7ecde386f54c210788f6d0c42b776f211052fc3c9642ebcb81a72c7
+          1.0.1 ec1ca8627f16fc0f5ae37b5720714f90ac396ea8b0acebc53d524ac8f55a1451
+          1.0.2 21233591a295ef8a66fe91fc08d131d0cb142ab0f0c49bd3e0a746c1d97f4a4e
+          1.0.3 3721b75f6c501523694ef58cd7a3911c032cdabddbb38bca02709a249465c68f
+          1.0.4 7d8d804f518fdd600fb39baae75f60415c43de3b4713a37a0a78da192387e556
+          1.0.5 d2f584243a106b1eefe09566845072b0aa8f539b85c3d59172dd6b282cdd4f7a
+          1.0.6 a883eafad01fae091264b46c93a43073e30a989e0332c5e0955ff8f575bfe173
+          1.0.7 cf204b4b8fd6f9d93ac1bb4bdd4229675abf0a4d0396b6241889c27b0e522ba2
+          1.0.8 87d70b39cd57f8115743d3fc81cf36e190848e753ef40de88ceb16256569dadb
+          1.0.9 1f0ed29cb3640257e3aca98d3d317b939f948b42e1a21f79b1b631f6131c9c18
+          1.0.11 dbee9192f8f505b5638697f2d2e2a8b1bf85710ff7bc437ad1ff396c1154d99c
+          1.0.12 af66ab646bb28658841d8f047b358e3c99f347531ddc81a54fe30c6d61fd48ce
+          VERSIONS
+          printf '| Wheel | Tools | Aliases | Repeat | Change from previous wheel |\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '|---|---|---|---|---|\n' >> "$GITHUB_STEP_SUMMARY"
+          previous=
+          while read -r version expected; do
+            echo "::group::browser-use $version"
+            python -m pip download -q --no-deps --only-binary=:all: -d wheels "browser-use==$version"
+            wheel=( wheels/browser_use-"$version"-*.whl )
+            echo "$expected  ${wheel[0]}" | sha256sum --check
+            uv venv --python 3.12 "$version/venv"
+            uv pip install -q --python "$version/venv/bin/python" "${wheel[0]}"
+            uv pip freeze --python "$version/venv/bin/python" > "$version/resolved.txt"
+            grep -E '^(browser-harness|mcp)==' "$version/resolved.txt"
+            bin="$RUNNER_TEMP/$version/venv/bin/browser-use"
+            for sample in mcp cli-mcp repeat; do
+              flag=$sample
+              if [[ $sample == repeat ]]; then flag=mcp; fi
+              mcp-statecheck check --timeout 30 --output "$version/$sample.json" --stdio -- "$bin" "--$flag" < /dev/null
+            done
+            tools=$(jq -ec '[.normalized_events[].payload.tools[]?.name] | sort | select(index("browser_exec") != null)' "$version/mcp.json")
+            mcp-statecheck compare "$version/mcp.json" "$version/cli-mcp.json" > "$version/alias-diff.json"
+            mcp-statecheck compare "$version/mcp.json" "$version/repeat.json" > "$version/repeat-diff.json"
+            echo "wheel $version match aliases match repeat $tools"
+            summary=baseline
+            if [[ -n $previous ]]; then
+              code=0
+              mcp-statecheck compare "$previous/mcp.json" "$version/mcp.json" > "$version/upgrade.json" || code=$?
+              if (( code > 1 )); then exit "$code"; fi
+              summary=$(jq -c '{added,removed,changed:(.changed|keys)}' "$version/upgrade.json")
+              echo "upgrade $previous to $version $summary"
+              if [[ $version == 1.0.2 ]]; then
+                test "$code" -eq 1
+                jq -e '.added == ["browser_feedback"] and .removed == []' "$version/upgrade.json"
+              fi
+            fi
+            printf '| %s | %s | match | match | %s |\n' "$version" "$tools" "$summary" >> "$GITHUB_STEP_SUMMARY"
+            previous=$version
+            echo "::endgroup::"
+          done < wheels.txt
+          test "$previous" = 1.0.12
