@@ -1,0 +1,217 @@
+name: Check MCP distribution contracts
+on:
+  push:
+    branches: [checks/distribution-contracts]
+    paths: [.github/workflows/distribution-contracts.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  lightrag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: HKUDS/LightRAG
+          ref: df498b73c5f8717f5ec8dcc4adbc1c680a918d17
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Build both wheels
+        run: |
+          python -m pip install build
+          python -m build --wheel --outdir dist/hku .
+          python -m build --wheel --outdir dist/cli lightrag-cli
+
+      - name: lightrag-hku pins lightrag-cli and does not ship it
+        run: |
+          version=$(python -c 'import runpy; print(runpy.run_path("lightrag/_version.py")["__version__"])')
+          wheel=$(ls dist/hku/*.whl)
+          if unzip -l "$wheel" | grep -q 'lightrag_cli/'; then
+            echo "lightrag-hku wheel still contains lightrag_cli"; exit 1
+          fi
+          metadata=$(unzip -p "$wheel" '*.dist-info/METADATA')
+          echo "$metadata" | grep -qx "Requires-Dist: lightrag-cli==$version"
+          if unzip -p "$wheel" '*.dist-info/entry_points.txt' | grep -q '^lightrag = '; then
+            echo "lightrag-hku still declares the lightrag command"; exit 1
+          fi
+
+      - name: lightrag-cli installs and runs alone
+        # Outside the checkout, and with -I, so the source tree's lightrag/
+        # cannot be imported in place of an installed package.
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -m venv cli-only
+          cli-only/bin/pip install "$GITHUB_WORKSPACE"/dist/cli/*.whl
+          cli-only/bin/lightrag --version
+          cli-only/bin/lightrag --help > /dev/null
+          cli-only/bin/python -I -m lightrag_cli --version
+          cli-only/bin/python -I - <<'PY'
+          import importlib.util
+          present = [m for m in ("lightrag", "numpy", "fastapi", "mcp") if importlib.util.find_spec(m)]
+          assert not present, f"installed without being asked for: {present}"
+          PY
+          set +e
+          msg=$(cli-only/bin/lightrag-mcp 2>&1)
+          status=$?
+          set -e
+          test "$status" -eq 2
+          echo "$msg" | grep -q "lightrag-cli\[mcp\]"
+
+      - name: Check the installed MCP extra with and without write access
+        working-directory: ${{ runner.temp }}
+        run: |
+          wheel=( "$GITHUB_WORKSPACE"/dist/cli/*.whl )
+          cli-only/bin/pip install "${wheel[0]}[mcp]"
+          # Keep the client out of the environment under test.
+          python -m pip install mcp-statecheck==0.2.0
+          mcp-statecheck check --timeout 30 --output default.json --stdio -- cli-only/bin/lightrag-mcp
+          mcp-statecheck check --timeout 30 --output write.json --stdio -- cli-only/bin/lightrag-mcp --allow-write
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("lightrag_retrieve") != null' default.json
+          # A difference exits 1. Only the two opt-in tools may be added.
+          status=0
+          mcp-statecheck compare default.json write.json > tools.json || status=$?
+          cat tools.json
+          test "$status" -eq 1
+          jq -e '.added == ["lightrag_documents_insert_text", "lightrag_documents_upload"]
+                 and .removed == [] and .changed == {} and .tools_capability_changed == false' tools.json
+
+      - name: Check that a CLI opt-out overrides the environment
+        working-directory: ${{ runner.temp }}
+        run: |
+          LIGHTRAG_MCP_ALLOW_WRITE=1 mcp-statecheck check --timeout 30 --output override.json \
+            --stdio -- cli-only/bin/lightrag-mcp --no-allow-write
+          mcp-statecheck compare default.json override.json
+          jq '[.normalized_events[].payload.tools[]?.name] | length' default.json write.json
+      - name: Run the existing offline MCP tests and repository hooks
+        run: |
+          "$RUNNER_TEMP/cli-only/bin/pip" install pytest pytest-asyncio pre-commit
+          "$RUNNER_TEMP/cli-only/bin/python" -m pytest -q tests/client/test_mcp_server.py
+          "$RUNNER_TEMP/cli-only/bin/pre-commit" run --all-files
+
+  mobile-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      MOBILEMCP_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: mobile-next/mobile-mcp
+          ref: 20075509ce2717af1d8a2ea545511ec1fcd519dc
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+
+  mobile-bundles:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin
+            runner: macos-latest
+          - platform: win32
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUNDLE: mobile-mcp-${{ matrix.platform }}.mcpb
+      VERSION: 0.0.0-ci
+      MOBILEMCP_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: mobile-next/mobile-mcp
+          ref: 20075509ce2717af1d8a2ea545511ec1fcd519dc
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Build
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Pack mcpb bundle
+        run: scripts/pack-mcpb.sh "$VERSION" "${{ matrix.platform }}" "$BUNDLE"
+
+      - name: Smoke-test the bundle on this platform
+        run: scripts/smoke-test-mcpb.sh "$BUNDLE"
+
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+
+      - name: Compare the bundle's tools with the build over stdio
+        env:
+          MOBILEMCP_DISABLE_TELEMETRY: "1"
+        run: |
+          # Outside the checkout, missing packages cannot resolve from the build's node_modules.
+          mv mcpb-build/unpacked "$RUNNER_TEMP/mobile-bundle"
+          cd "$RUNNER_TEMP"
+          entry=$(node -p "require('./mobile-bundle/manifest.json').server.entry_point")
+          check() {
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version 2026-07-28 \
+              --timeout 30 --output "$1.json" --stdio -- node "$2"
+          }
+          check build "$GITHUB_WORKSPACE/lib/index.js"
+          check bundle "mobile-bundle/$entry"
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json bundle.json
+      - name: Check the legacy client against the unpacked command
+        working-directory: ${{ runner.temp }}
+        run: |
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output legacy.json \
+            --stdio -- node mobile-bundle/lib/index.js
+          node - <<'JS'
+          for (const name of ['build', 'bundle', 'legacy']) {
+            const events = require('./' + name + '.json').normalized_events
+            const tools = events.flatMap(e => e.payload?.tools || []).map(t => t.name)
+            console.log(name, tools.length, 'tools')
+            if (!tools.includes('mobile_list_available_devices')) throw Error('Device list missing')
+          }
+          JS
+
+  scrapling:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: D4Vinci/Scrapling
+          ref: b69f4e9d3524322005576e471a6016547cb5107d
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build and install only the ai extra
+        run: |
+          python -m pip install build mcp-statecheck==0.2.0
+          python -m build --wheel
+          python -m venv "$RUNNER_TEMP/ai"
+          wheel=( dist/*.whl )
+          "$RUNNER_TEMP/ai/bin/pip" install "${wheel[0]}[ai]"
+      - name: Compare both console scripts with each protocol
+        working-directory: ${{ runner.temp }}
+        run: |
+          for rev in 2025-11-25 2026-07-28; do
+            mcp-statecheck check --protocol-version "$rev" --timeout 30 --output cli.json --stdio -- ai/bin/scrapling mcp
+            mcp-statecheck check --protocol-version "$rev" --timeout 30 --output direct.json --stdio -- ai/bin/scrapling-mcp
+            mcp-statecheck compare cli.json direct.json
+            jq -e '[.normalized_events[].payload.tools[]?.name] | (length, index("make_request") != null)' cli.json
+          done
