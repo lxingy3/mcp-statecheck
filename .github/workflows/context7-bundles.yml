@@ -1,0 +1,69 @@
+name: Context7 bundle and tool selection
+on:
+  push:
+    branches: [checks/context7-bundles]
+    paths: [.github/workflows/context7-bundles.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: upstash/context7
+          ref: 3925157a3b3e931f5e8fc8538d2c6ba73568f2b8
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 10
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @upstash/context7-mcp... build
+
+      # The MCPB ships a single esbuild bundle. Run it away from the workspace
+      # so a missing dependency cannot resolve through the source tree.
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+
+      - name: Compare the npm entry point with the unpacked MCPB
+        timeout-minutes: 4
+        working-directory: packages/mcp
+        run: |
+          npm install --global @anthropic-ai/mcpb@2.1.2
+          pnpm run pack-mcpb
+          bundle=$(mktemp -d)
+          unzip -q mcpb/context7.mcpb -d "$bundle"
+          entry=$(jq -r .server.entry_point "$bundle/manifest.json")
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/npm.json" --stdio -- node dist/index.js
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output "$RUNNER_TEMP/mcpb.json" --stdio -- node "$bundle/$entry"
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare "$RUNNER_TEMP/npm.json" "$RUNNER_TEMP/mcpb.json"
+          jq -e --slurpfile spec "$bundle/manifest.json" '
+            [.normalized_events[].payload.tools[]?.name] as $tools |
+            ($tools | sort), (($tools | sort) == ([$spec[0].tools[].name] | sort) and ($tools | length > 0))
+          ' "$RUNNER_TEMP/mcpb.json"
+
+          # A second mode guards against comparing an empty catalog twice.
+          check() {
+            local report=$1
+            shift
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output "$RUNNER_TEMP/$report.json" --stdio -- node "$@"
+          }
+          check npm-extra dist/index.js --experimental
+          check mcpb-extra "$bundle/$entry" --experimental
+          check alias "$bundle/$entry" --research-preview
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare npm-extra.json mcpb-extra.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare mcpb-extra.json alias.json
+          status=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare mcpb.json mcpb-extra.json > modes.json || status=$?
+          cat modes.json
+          test "$status" -eq 1
+          jq -e '(.added | length) > 0 and .removed == []' modes.json
