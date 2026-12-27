@@ -1,0 +1,170 @@
+name: Verify Mobile MCP bundle isolation
+on:
+  push:
+    branches: [checks/mobile-mcp-isolation]
+    paths: [.github/workflows/mobile-mcp-isolation.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  mobile-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      # The unit test for get_more_tools toggles this variable and stubs fetch.
+      MOBILEMCP_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: mobile-next/mobile-mcp
+          ref: 20075509ce2717af1d8a2ea545511ec1fcd519dc
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run build
+      - run: npm test
+
+  mobile-bundles:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: darwin
+            runner: macos-latest
+          - platform: darwin
+            runner: macos-26-intel
+          - platform: win32
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUNDLE: mobile-mcp-${{ matrix.platform }}.mcpb
+      VERSION: 0.0.0-ci
+      MOBILEMCP_DISABLE_TELEMETRY: "1"
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+          repository: mobile-next/mobile-mcp
+          ref: 20075509ce2717af1d8a2ea545511ec1fcd519dc
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Build
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Pack mcpb bundle
+        run: scripts/pack-mcpb.sh "$VERSION" "${{ matrix.platform }}" "$BUNDLE"
+
+      # Unpack outside the checkout so a missing mobilecli binary can't be
+      # picked up from the build's node_modules during the device check.
+      - name: Smoke-test the bundle on this platform
+        run: |
+          repo=$PWD
+          cd "$RUNNER_TEMP"
+          "$repo/scripts/smoke-test-mcpb.sh" "$repo/$BUNDLE"
+
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+
+      - name: Compare the bundle's tools with the build over stdio
+        working-directory: ${{ runner.temp }}
+        env:
+          MOBILEMCP_DISABLE_TELEMETRY: "1"
+        run: |
+          entry=$(node -p "require('./mcpb-build/unpacked/manifest.json').server.entry_point")
+          check() {
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version 2026-07-28 \
+              --timeout 30 --output "$1.json" --stdio -- node "$2"
+          }
+          check build "$GITHUB_WORKSPACE/lib/index.js"
+          check bundle "mcpb-build/unpacked/$entry"
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json bundle.json
+      - name: Check the intact bundle and the tool count
+        working-directory: ${{ runner.temp }}
+        run: |
+          node - <<'JS'
+          for (const name of ['build', 'bundle']) {
+            const tools = require('./'+name+'.json').normalized_events.flatMap(e => e.payload?.tools || [])
+            console.log(name, tools.length, 'tools')
+            if (tools.length !== 36 || !tools.some(t => t.name === 'mobile_list_available_devices')) throw Error("unexpected tool list")
+          }
+          JS
+
+      - name: Prepare two Windows test fixtures from the same archive
+        if: runner.os == 'Windows'
+        run: |
+          test -z "${MOBILECLI_PATH:-}"
+          test -x node_modules/@mobilenext/mobilecli-windows-amd64/mobilecli-windows-amd64.exe
+          python - <<'PY'
+          import os, re, zipfile
+          # Omit the platform package from one copy. In the other copy, change
+          # a single argument of mobile_open_url without touching the device list.
+          prefix = 'node_modules/@mobilenext/mobilecli-windows-amd64/'
+          omitted, changes = [], 0
+          with zipfile.ZipFile(os.environ['BUNDLE']) as original, \
+               zipfile.ZipFile('missing.mcpb','w') as missing, \
+               zipfile.ZipFile('renamed.mcpb','w') as renamed:
+              for name in original.namelist():
+                  data = original.read(name)
+                  if name.startswith(prefix):
+                      omitted.append(name)
+                  else:
+                      missing.writestr(original.getinfo(name),data)
+                  if name == 'lib/server.js':
+                      data,changes = re.subn(rb'\burl:(?=[^\n]*The URL to open, starting with)', b'pageUrl:', data)
+                  renamed.writestr(original.getinfo(name),data)
+          assert any(x.endswith('.exe') for x in omitted),omitted
+          assert changes == 1,changes
+          print('Fixture changes confirmed. Platform binary omitted or URL parameter renamed.')
+          PY
+
+      - name: Compare in-tree and isolated device checks with a missing binary
+        if: runner.os == 'Windows'
+        run: |
+          repo=$PWD
+          scripts/smoke-test-mcpb.sh missing.mcpb
+          echo 'Missing binary, inside checkout = device check passed'
+          cd "$RUNNER_TEMP"
+          if "$repo/scripts/smoke-test-mcpb.sh" "$repo/missing.mcpb" >device.log 2>&1; then
+            echo '::error::Incomplete bundle unexpectedly passed'
+            exit 1
+          fi
+          grep -F 'mobilecli is not available' device.log
+          echo 'Missing binary, outside checkout = device check rejected the bundle'
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version 2026-07-28 --timeout 30 --output missing.json --stdio -- node mcpb-build/unpacked/lib/index.js
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json missing.json
+
+      - name: Require the isolated device check to pass and the catalog diff to catch a renamed argument
+        if: runner.os == 'Windows'
+        run: |
+          repo=$PWD
+          cd "$RUNNER_TEMP"
+          "$repo/scripts/smoke-test-mcpb.sh" "$repo/renamed.mcpb"
+          echo 'Renamed argument, outside checkout = device check passed'
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version 2026-07-28 --timeout 30 --output renamed.json --stdio -- node mcpb-build/unpacked/lib/index.js
+          code=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json renamed.json > delta.json || code=$?
+          cat delta.json
+          test "$code" -eq 1
+          node - <<'JS'
+          const assert = require('node:assert/strict')
+          const delta = require('./delta.json')
+          assert.deepEqual(delta.added, [])
+          assert.deepEqual(delta.removed, [])
+          assert.deepEqual(delta.changed, {mobile_open_url:['inputSchema']})
+          console.log('Only mobile_open_url.inputSchema changed')
+          JS
