@@ -110,7 +110,7 @@ jobs:
           test -z "${MOBILECLI_PATH:-}"
           test -x node_modules/@mobilenext/mobilecli-windows-amd64/mobilecli-windows-amd64.exe
           python - <<'PY'
-          import os, re, zipfile
+          import copy, os, re, zipfile
           # Omit the platform package from one copy. In the other copy, change
           # a single argument of mobile_open_url without touching the device list.
           prefix = 'node_modules/@mobilenext/mobilecli-windows-amd64/'
@@ -123,12 +123,15 @@ jobs:
                   if name.startswith(prefix):
                       omitted.append(name)
                   else:
-                      missing.writestr(original.getinfo(name),data)
+                      missing.writestr(copy.copy(original.getinfo(name)),data)
                   if name == 'lib/server.js':
                       data,changes = re.subn(rb'\burl:(?=[^\n]*The URL to open, starting with)', b'pageUrl:', data)
-                  renamed.writestr(original.getinfo(name),data)
+                  renamed.writestr(copy.copy(original.getinfo(name)),data)
           assert any(x.endswith('.exe') for x in omitted),omitted
           assert changes == 1,changes
+          for bundle in ('missing.mcpb','renamed.mcpb'):
+              with zipfile.ZipFile(bundle) as rebuilt:
+                  assert rebuilt.testzip() is None
           print('Fixture changes confirmed. Platform binary omitted or URL parameter renamed.')
           PY
 
