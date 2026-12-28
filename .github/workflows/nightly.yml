@@ -2,19 +2,31 @@ name: Nightly client matrix
 
 on:
   schedule:
-    - cron: "17 5 * * *"
+    - cron: "17 5 * * *" # Ubuntu every night
+    - cron: "43 7 * * 0" # macOS on Sundays
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Runner for all ten acceptance checks
+        type: choice
+        required: true
+        default: ubuntu
+        options:
+          - ubuntu
+          - macos
 
 permissions:
   contents: read
 
 concurrency:
-  group: nightly-client-matrix
+  group: nightly-client-matrix-${{ github.ref }}-${{ github.event.schedule || inputs.platform }}
   cancel-in-progress: true
 
 jobs:
   client-matrix:
-    runs-on: macos-latest
+    runs-on: >-
+      ${{ (github.event.schedule == '43 7 * * 0' || inputs.platform == 'macos')
+          && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

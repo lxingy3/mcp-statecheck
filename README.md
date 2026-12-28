@@ -65,6 +65,25 @@ Both checks follow `tools/list` cursors on the same connection without
 invoking tools. The page limit defaults to 100 and can be set with
 `--max-tool-pages`. Reaching the limit before the last page exits 2.
 
+### Check the tools a client expects
+
+An installed server can start normally and still omit a tool. Keep a reviewed
+list such as `["echo", "status", "version"]` in `tools.json` and run this from
+a source checkout with the unreleased `--expect-tools` option.
+
+```console
+uv run --locked mcp-statecheck check --expect-tools tools.json --stdio -- python server.py
+```
+
+The list must be a non-empty UTF-8 JSON array of distinct, non-blank strings.
+Each name must appear exactly once across all pages. Order is irrelevant and
+case matters. The same check works with `--url`. A mismatch exits 1 and lists
+missing, unexpected, or repeated names. Invalid input and an exhausted page
+budget exit 2. The check never calls the tools.
+
+The [TealTiger example](examples/tealtiger-mcp/) runs two server builds
+against one list and verifies the exact difference in CI.
+
 ### Compare two versions of a server
 
 Run `check` against the old and new server builds with the same authorization
@@ -83,14 +102,54 @@ successful checks with the same negotiated revision and transport. A
 paginated catalog must contain each page in order through the end of the
 cursor chain. Rerun checks whose saved reports stop before the last page.
 
+From a source checkout, use `--tool` for each tool a client depends on and
+`--details` to see the exact paths that changed. These options are new since
+0.2.0.
+
+```console
+uv run --locked mcp-statecheck compare baseline.json current.json --tool browser_navigate --tool browser_snapshot --details
+```
+
+The command checks both complete catalogs first. A selected tool appearing
+or disappearing exits 1. A name absent from both catalogs exits 2, which
+catches typos and disabled capabilities. Changes to unselected tools leave
+the result alone. Changes to the server's tools capability always count.
+
 The comparison ignores tool descriptions, tool order, and JSON object key
 order. It compares schema structure as saved in the redacted artifacts. For
 example, rearranging an enum array can register as a change even if both
 schemas accept the same inputs.
 
-The [Playwright MCP CI example](examples/playwright-mcp-ci/) uses the
-published CLI and two real server releases to show a clean repeat and a
-tool schema change in GitHub Actions.
+### Playwright MCP upgrade example
+
+Playwright MCP 0.0.86 and 0.0.87 expose the same **29 tool names** with
+`--caps=network`. Three input schemas change. Which ones affect your client?
+
+| Tools compared | Result |
+| --- | --- |
+| All 29 after restarting 0.0.86 | Match |
+| All 29 after upgrading to 0.0.87 | Changes to `browser_evaluate`, `browser_take_screenshot` and `browser_route` |
+| `browser_navigate` and `browser_snapshot` after upgrading | Match |
+| `browser_route` after upgrading | Five new input properties and an updated description for `headers` |
+
+Run the example from a checkout with uv, Node.js 24.14.1 and npm.
+
+```sh
+uv run --locked python scripts/run_playwright_upgrade.py --output artifacts/tmp/playwright-contract
+```
+
+The script checks both published packages against a reviewed list, then
+compares their schemas without opening a browser. The
+[walkthrough](benchmarks/external/playwright-mcp/) shows the exact paths
+and how to repeat a client-specific comparison offline.
+
+Across [ten consecutive Playwright MCP releases](benchmarks/external/playwright-mcp/history/),
+four of nine upgrades kept every tool name but changed input schemas.
+Three added parameters. One changed only a description.
+
+For a CI job that uses the published CLI instead of this checkout, see the
+[standalone Playwright example](examples/playwright-mcp-ci/). It pins
+`mcp-statecheck==0.2.0` and compares Playwright MCP 0.0.82 with 0.0.83.
 
 ## What works today
 
@@ -103,7 +162,7 @@ tool schema change in GitHub Actions.
 | Traces | Versioned JSON, deterministic writes, recursive secret redaction, and stable session aliases |
 | Installable CLI | Explicit-target checks for legacy and modern servers, offline tool catalog comparison, allowlisted replay, reports, and locked SDK matrices |
 | Reports | Deterministic JSON, JUnit XML, SARIF 2.1.0, and a script-free single-file HTML trace explorer |
-| Automation | A JSON-argv composite Action plus scheduled macOS runs of the full SDK matrix and clean-package acceptance |
+| Automation | A JSON-argv composite Action plus the full SDK matrix and clean-package acceptance on Ubuntu nightly and macOS weekly |
 | M1 controlled peers | Five original controlled scenarios exercised over real stdio or localhost HTTP connections |
 | M2 controlled corpus | Five seeded RuleBasedStateMachine failures with stable signatures, shrinking, saved-trace reload, and 10-run replay |
 | M3 real SDK clients | Four isolated Python and TypeScript SDK runners across two released protocol revisions and both transports, with 16/16 cells checked against saved traces |
@@ -510,7 +569,9 @@ Each target runs in ten fresh direct processes with an isolated home, cache,
 temporary directory, and credential-free environment. All ten normalized
 traces must be byte-identical; every process must exit with status `0` and be
 reaped. Pull-request CI repeats both locked checks on Ubuntu and Windows, and
-the scheduled workflow covers macOS.
+the [scheduled workflow](.github/workflows/nightly.yml) runs the full suite on
+Ubuntu every night and on macOS every Sunday. Choose either platform under
+**Run workflow** to repeat the suite before a release.
 
 These checks validate the configured server allowlist and repository boundary
 for the tested sibling mutations. They do not provide an operating-system

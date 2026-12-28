@@ -94,6 +94,14 @@ def test_check_follows_every_page_on_one_connection(
     comparison = json.loads(capsys.readouterr().out)
     assert comparison["added"] == comparison["removed"] == []
     assert comparison["changed"] == {"version": ["inputSchema"]}
+    assert main(["compare", str(output), str(current), "--tool", "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
+    assert (
+        main(["compare", str(output), str(current), "--tool", "version", "--details"])
+        == 1
+    )
+    details = json.loads(capsys.readouterr().out)["details"]
+    assert details["version"]["added"] == ["/inputSchema/required"]
 
 
 @pytest.mark.parametrize(
