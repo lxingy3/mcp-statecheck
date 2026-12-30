@@ -1,0 +1,216 @@
+name: Check that each installed MCP test rejects a bad package
+on:
+  push:
+    branches: [checks/mcp-package-controls]
+    paths: [.github/workflows/mcp-package-controls.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  ui:
+    name: shadcn packed CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: shadcn-ui/ui
+          ref: 00d00f6a6c64c5854dcfa5be1351d9f00c57383c
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "20"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: pnpm --filter shadcn... install --frozen-lockfile
+      - run: pnpm --filter shadcn... build
+      - run: node packages/shadcn/scripts/check-exports.mjs
+      - name: Check MCP discovery from the packed CLI
+        run: |
+          packages=$(mktemp -d)
+          pnpm --filter @shadcn/registry pack --pack-destination "$packages"
+          pnpm --filter shadcn pack --pack-destination "$packages"
+          cd "$(mktemp -d)"
+          npm install --ignore-scripts --no-audit --no-fund "$packages"/*.tgz
+          for revision in 2025-11-25 2026-07-28; do
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version "$revision" \
+              --output build.json --stdio -- node "$GITHUB_WORKSPACE/packages/shadcn/dist/index.js" mcp
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version "$revision" \
+              --output installed.json --stdio -- ./node_modules/.bin/shadcn mcp
+            jq -e '[.normalized_events[].payload.tools[]?.name] | index("view_items_in_registries") != null' installed.json
+            uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json installed.json
+          done
+          jq -r '[.normalized_events[].payload.tools[]?.name] | sort' installed.json
+          # Simulate a stale search parameter description without touching the source build.
+          python - <<'PY'
+          from pathlib import Path
+          old = "Search query string for fuzzy matching against item names and descriptions"
+          files = 0
+          for path in Path('node_modules/shadcn/dist').rglob('*.js'):
+              body = path.read_text()
+              if old in body:
+                  path.write_text(body.replace(old, 'Previous search parameter guidance'))
+                  files += 1
+          assert files > 0
+          PY
+          for revision in 2025-11-25 2026-07-28; do
+            cli=(uvx --python 3.12 mcp-statecheck@0.2.0)
+            "${cli[@]}" check --protocol-version "$revision" --output original.json \
+              --stdio -- node "$GITHUB_WORKSPACE/packages/shadcn/dist/index.js" mcp
+            "${cli[@]}" check --protocol-version "$revision" --output stale.json \
+              --stdio -- ./node_modules/.bin/shadcn mcp
+            rc=0
+            "${cli[@]}" compare original.json stale.json > diff.json || rc=$?
+            cat diff.json
+            test "$rc" = 1
+            jq -e '.added == [] and .removed == [] and .changed == {"search_items_in_registries":["inputSchema"]}' diff.json
+          done
+  blender:
+    name: Blender plugin wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: ahujasid/mcp-for-blender
+          ref: b4b723bbe1f26c3c24ac14802c31eabddc50b0d9
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: uv run --python 3.12 --frozen --with pytest pytest -q tests/test_claude_plugin.py
+      - name: Compare the Claude plugin wheel with a fresh build
+        env:
+          BLENDER_MCP_DISABLE_TELEMETRY: "1"
+        run: |
+          uv sync --frozen --no-editable
+          wheel=$(realpath integrations/claude/mcp-for-blender/vendor/*.whl)
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output source.json \
+            --stdio -- "$GITHUB_WORKSPACE/.venv/bin/mcp-for-blender"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 --output plugin.json \
+            --stdio -- uvx --from "$wheel" mcp-for-blender
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("get_scene_info") != null' plugin.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare source.json plugin.json
+          jq -r '[.normalized_events[].payload.tools[]?.name] | sort' plugin.json
+          cd "$GITHUB_WORKSPACE"
+          # Keep plugin metadata and the wheel untouched. Change one default on the source side.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('src/blender_mcp/server.py')
+          text = p.read_text()
+          start = text.index('async def get_scene_info(')
+          stop = text.index(') -> str:', start)
+          part = text[start:stop]
+          assert part.count('limit: int = 20,') == 1
+          p.write_text(text[:start] + part.replace('limit: int = 20,', 'limit: int = 21,') + text[stop:])
+          PY
+          uv run --frozen --with pytest pytest -q tests/test_claude_plugin.py
+          uv sync --frozen --no-editable --reinstall-package mcp-for-blender
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output fresh.json \
+            --stdio -- "$GITHUB_WORKSPACE/.venv/bin/mcp-for-blender"
+          rc=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare plugin.json fresh.json > diff.json || rc=$?
+          cat diff.json
+          test "$rc" = 1
+          jq -e '.added == [] and .removed == [] and .changed == {"get_scene_info":["inputSchema"]}' diff.json
+  wiki:
+    name: OpenWiki npm installation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: langchain-ai/openwiki
+          ref: a4c3d673659239fa8a77f7022b3bd153d7e712b5
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: node dist/cli/cli.js code --dry-run --init
+        env:
+          OPENWIKI_DEV: "1"
+      - name: Compare the installed MCP command with the build
+        run: |
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          cd "$(mktemp -d)"
+          npm install --no-audit --no-fund "$RUNNER_TEMP"/openwiki-*.tgz
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output build.json \
+            --stdio -- node "$GITHUB_WORKSPACE/dist/cli/cli.js" mcp --host codex
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output installed.json \
+            --stdio -- ./node_modules/.bin/openwiki mcp --host codex
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("openwiki_search") != null' installed.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json installed.json
+          jq -r '[.normalized_events[].payload.tools[]?.name] | sort' installed.json
+          # Only the copy under test gets an extra startup line on stdout.
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('node_modules/openwiki/dist/integrations/mcp/stdio.js')
+          body = p.read_text()
+          target = 'const manager = HostSessionManager.create(options);'
+          assert body.count(target) == 1
+          p.write_text(body.replace(target, 'console.log("Starting OpenWiki"); ' + target))
+          PY
+          OPENWIKI_DEV=1 ./node_modules/.bin/openwiki code --dry-run --init
+          rc=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output noisy.json \
+            --stdio -- ./node_modules/.bin/openwiki mcp --host codex || rc=$?
+          echo "OpenWiki with a banner on stdout exited $rc"
+          test "$rc" = 1
+          jq -e '.failure.kind' noisy.json
+  win:
+    name: Windows MCP wheel
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: CursorTouch/Windows-MCP
+          ref: e82505942b512239055886ee852993a53bc8c6a1
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: uv sync --frozen --extra dev --python 3.14
+      - run: uv run --frozen --extra dev pytest tests/test_manifest_tools.py tests/test_tool_filter.py -q
+      - name: Check the installed tool list over stdio
+        env:
+          ANONYMIZED_TELEMETRY: "false"
+          WINDOWS_MCP_CONTROL: "false"
+        run: |
+          uv sync --frozen --no-editable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $server = (Resolve-Path .venv/Scripts/windows-mcp.exe).Path
+          $expected = (Get-Content manifest.json -Raw | ConvertFrom-Json).tools.name
+          Set-Location $env:RUNNER_TEMP
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 --output tools.json --stdio -- $server serve
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $actual = (Get-Content tools.json -Raw | ConvertFrom-Json).normalized_events.payload.tools.name
+          $diff = Compare-Object $expected $actual -CaseSensitive
+          if ($diff) { $diff | Format-Table; throw 'The installed server disagrees with manifest.json' }
+          Write-Host "Manifest matches all $($actual.Count) tools"
+          $env:WINDOWS_MCP_TOOLS = "Screenshot,Click"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 --output filtered.json --stdio -- $server serve
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $filtered = (Get-Content filtered.json -Raw | ConvertFrom-Json).normalized_events.payload.tools.name
+          Write-Host "Filtered list: $filtered"
+          if (Compare-Object @("Screenshot", "Click", "ControlStatus") $filtered -CaseSensitive) { throw 'Unexpected subset' }
+          $delta = Compare-Object $expected $filtered -CaseSensitive
+          if ($delta.Count -ne ($expected.Count - 3)) { throw 'Missed the tool filter' }
+          Write-Host "Control rejected: $($delta.Count) missing tools"
