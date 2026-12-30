@@ -1,0 +1,237 @@
+name: Replay four MCP package checks at submitted commits
+
+on:
+  push:
+    branches: [checks/mcp-pr-replay]
+    paths: [.github/workflows/mcp-pr-replay.yml]
+
+permissions:
+  contents: read
+
+# Only the affected jobs. Checkouts are pinned to the reviewed fork commits.
+# Dependency caches are off. The package check steps are copied verbatim.
+jobs:
+  ui:
+    name: shadcn/ui / Compare the built and installed CLI
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: lxingy3/ui
+          ref: aa218dc0623896210fee7d5e59ce5452e247ae91
+          persist-credentials: false
+      - name: Confirm the proposed workflow matches the submitted commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "aa218dc0623896210fee7d5e59ce5452e247ae91"
+          test "$(git rev-parse HEAD:.github/workflows/mcp-package.yml)" = "9f78cfdad57defd69d72032e9cb0483fe1229689"
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          [shadcn-ui/ui#13443](https://github.com/shadcn-ui/ui/pull/13443) · [workflow at aa218dc0](https://github.com/lxingy3/ui/blob/aa218dc0623896210fee7d5e59ce5452e247ae91/.github/workflows/mcp-package.yml)
+
+          This run uses the submitted commit in the contributor's fork. Upstream CI runs separately.
+
+          [Negative control](https://github.com/lxingy3/mcp-statecheck/actions/runs/52664403226/job/162980339259) — change one tool parameter description without renaming any tool.
+          SUMMARY
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          run_install: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - run: pnpm --filter shadcn... install --frozen-lockfile
+      - run: pnpm --filter shadcn... build
+      - name: Check MCP discovery from the packed CLI
+        run: |
+          # Install both tarballs together so a registry change can land in the same PR.
+          packages=$(mktemp -d)
+          pnpm --filter @shadcn/registry pack --pack-destination "$packages"
+          pnpm --filter shadcn pack --pack-destination "$packages"
+          cd "$(mktemp -d)"
+          npm install --ignore-scripts --no-audit --no-fund "$packages"/*.tgz
+          for revision in 2025-11-25 2026-07-28; do
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version "$revision" \
+              --output build.json --stdio -- node "$GITHUB_WORKSPACE/packages/shadcn/dist/index.js" mcp
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --protocol-version "$revision" \
+              --output installed.json --stdio -- ./node_modules/.bin/shadcn mcp
+            jq -e '[.normalized_events[].payload.tools[]?.name] | index("view_items_in_registries") != null' installed.json
+            uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json installed.json
+          done
+
+  blender:
+    name: Blender MCP / Check the bundled server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          repository: lxingy3/mcp-for-blender
+          ref: de8d04b4106f4acb77cd23e7e1bad1be19616323
+          persist-credentials: false
+      - name: Confirm the proposed workflow matches the submitted commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "de8d04b4106f4acb77cd23e7e1bad1be19616323"
+          test "$(git rev-parse HEAD:.github/workflows/claude-plugin.yml)" = "fc8b1b8233829ffd3175cfebd1b712adb1a50b21"
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          [ahujasid/mcp-for-blender#517](https://github.com/ahujasid/mcp-for-blender/pull/517) · [workflow at de8d04b4](https://github.com/lxingy3/mcp-for-blender/blob/de8d04b4106f4acb77cd23e7e1bad1be19616323/.github/workflows/claude-plugin.yml)
+
+          This run uses the submitted commit in the contributor's fork. Upstream CI runs separately.
+
+          [Negative control](https://github.com/lxingy3/mcp-statecheck/actions/runs/52664403226/job/162980339122) — change one input default in source only.
+          SUMMARY
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      # This also checks that .mcp.json points to the only wheel in vendor/.
+      - run: uv run --python 3.12 --frozen --with pytest pytest -q tests/test_claude_plugin.py
+      - name: Compare the Claude plugin wheel with a fresh build
+        env:
+          BLENDER_MCP_DISABLE_TELEMETRY: "1"
+        run: |
+          uv sync --frozen --no-editable
+          wheel=$(realpath integrations/claude/mcp-for-blender/vendor/*.whl)
+          cd "$RUNNER_TEMP"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 30 --output source.json \
+            --stdio -- "$GITHUB_WORKSPACE/.venv/bin/mcp-for-blender"
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 --output plugin.json \
+            --stdio -- uvx --from "$wheel" mcp-for-blender
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("get_scene_info") != null' plugin.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare source.json plugin.json
+
+  wiki:
+    name: OpenWiki / Build, Typecheck & CLI Smoke (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node-version: "22"
+          - os: ubuntu-latest
+            node-version: "24"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: lxingy3/openwiki
+          ref: 3b032bce546932c09f9f0c7944d63b280da73d80
+          persist-credentials: false
+      - name: Confirm the proposed workflow matches the submitted commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "3b032bce546932c09f9f0c7944d63b280da73d80"
+          test "$(git rev-parse HEAD:.github/workflows/checks.yml)" = "14a4ac8a7da7309f9a95f64840cd075f1004faa4"
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          [langchain-ai/openwiki#1305](https://github.com/langchain-ai/openwiki/pull/1305) · [workflow at 3b032bce](https://github.com/lxingy3/openwiki/blob/3b032bce546932c09f9f0c7944d63b280da73d80/.github/workflows/checks.yml)
+
+          This run uses the submitted commit in the contributor's fork. Upstream CI runs separately.
+
+          [Negative control](https://github.com/lxingy3/mcp-statecheck/actions/runs/52664403226/job/162980339305) — write an unexpected startup line to stdout.
+          SUMMARY
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Build
+        run: pnpm run build
+
+      - name: Smoke test CLI
+        run: node dist/cli/cli.js code --dry-run --init
+        env:
+          OPENWIKI_DEV: "1"
+
+      # Exercise prepack and the npm bin once. The stdio unit test mocks the transport.
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        if: strategy.job-index == 0
+        with:
+          enable-cache: false
+      - name: Compare the installed MCP command with the build
+        if: strategy.job-index == 0
+        run: |
+          packages=$(mktemp -d)
+          pnpm pack --pack-destination "$packages"
+          cd "$(mktemp -d)"
+          npm install --ignore-scripts --no-audit --no-fund "$packages"/openwiki-*.tgz
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output build.json \
+            --stdio -- node "$GITHUB_WORKSPACE/dist/cli/cli.js" mcp --host codex
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --output installed.json \
+            --stdio -- ./node_modules/.bin/openwiki mcp --host codex
+          jq -e '[.normalized_events[].payload.tools[]?.name] | index("openwiki_search") != null' installed.json
+          uvx --python 3.12 mcp-statecheck@0.2.0 compare build.json installed.json
+
+  win:
+    name: Windows MCP / Unit tests (Python 3.14)
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          repository: lxingy3/Windows-MCP
+          ref: 2bc40339a2455d2fa9905b05b2bbbdac6c80a62b
+          persist-credentials: false
+      - name: Confirm the proposed workflow matches the submitted commit
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "2bc40339a2455d2fa9905b05b2bbbdac6c80a62b"
+          test "$(git rev-parse HEAD:.github/workflows/test.yml)" = "8771ac622a108094e7eb499cd8539c6c2fbad79b"
+          cat >> "$GITHUB_STEP_SUMMARY" <<'SUMMARY'
+          [CursorTouch/Windows-MCP#899](https://github.com/CursorTouch/Windows-MCP/pull/899) · [workflow at 2bc40339](https://github.com/lxingy3/Windows-MCP/blob/2bc40339a2455d2fa9905b05b2bbbdac6c80a62b/.github/workflows/test.yml)
+
+          This run uses the submitted commit in the contributor's fork. Upstream CI runs separately.
+
+          [Negative control](https://github.com/lxingy3/mcp-statecheck/actions/runs/52664403226/job/162980338822) — start the same server with an explicit tool subset.
+          SUMMARY
+
+      - name: Install uv and Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: false
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: uv sync --frozen --extra dev
+
+      - name: Run unit tests
+        run: uv run --frozen --extra dev pytest
+
+      - name: Check the installed tool list over stdio
+        env:
+          ANONYMIZED_TELEMETRY: "false"
+          WINDOWS_MCP_CONTROL: "false"
+        run: |
+          # The unit test registers tools on a fake server. Check what clients see outside the checkout.
+          uv sync --frozen --no-editable
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $server = (Resolve-Path .venv/Scripts/windows-mcp.exe).Path
+          $expected = (Get-Content manifest.json -Raw | ConvertFrom-Json).tools.name
+          Set-Location $env:RUNNER_TEMP
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 60 --output tools.json --stdio -- $server serve
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $actual = (Get-Content tools.json -Raw | ConvertFrom-Json).normalized_events.payload.tools.name
+          $diff = Compare-Object $expected $actual -CaseSensitive
+          if ($diff) {
+            $diff | Format-Table
+            throw 'The installed server disagrees with manifest.json'
+          }
