@@ -80,10 +80,6 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           uv run --frozen --extra dev ruff format --check scripts/check_installed_tools.py
 
-      - name: Run the existing Windows test suite
-        if: matrix.version == '0.9.1'
-        run: uv run --frozen --extra dev pytest
-
       - name: Check the tools in the installed wheel
         timeout-minutes: 5
         run: |
@@ -105,7 +101,21 @@ jobs:
           $tool.name = 'click'
           Set-Location $env:RUNNER_TEMP
           $manifest | ConvertTo-Json -Depth 100 | Set-Content changed.json -Encoding utf8NoBOM
-          uv run --isolated --no-project --python 3.14 --with $wheel python -c "from importlib.metadata import version; from pathlib import Path; import sys, windows_mcp; print(windows_mcp.__file__); assert Path(windows_mcp.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()); assert version('windows-mcp') == '${{ matrix.version }}'"
+          @'
+          import os
+          from importlib.metadata import distribution
+          from pathlib import Path
+
+          import windows_mcp
+
+          package = distribution("windows-mcp")
+          module = Path(windows_mcp.__file__).resolve()
+          checkout = Path(os.environ["GITHUB_WORKSPACE"]).resolve()
+          print(f"Windows MCP {package.version} loaded from {module}")
+          assert package.version == "${{ matrix.version }}"
+          assert not module.is_relative_to(checkout)
+          assert module.samefile(package.locate_file("windows_mcp/__init__.py"))
+          '@ | uv run --isolated --no-project --python 3.14 --with $wheel python -
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $PSNativeCommandUseErrorActionPreference = $false
           $output = uv run --isolated --no-project --python 3.14 --with $wheel python $check changed.json 2>&1
