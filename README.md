@@ -147,6 +147,10 @@ Across [ten consecutive Playwright MCP releases](benchmarks/external/playwright-
 four of nine upgrades kept every tool name but changed input schemas.
 Three added parameters. One changed only a description.
 
+For a CI job that uses the published CLI instead of this checkout, see the
+[standalone Playwright example](examples/playwright-mcp-ci/). It pins
+`mcp-statecheck==0.2.0` and compares Playwright MCP 0.0.82 with 0.0.83.
+
 ## What works today
 
 | Area | Current implementation |
