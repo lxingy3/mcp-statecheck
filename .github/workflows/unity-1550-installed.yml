@@ -1,0 +1,114 @@
+name: Check the Unity MCP PR 1550 diff applied to current beta
+on:
+  push:
+    branches: [checks/unity-1550-installed]
+    paths: [.github/workflows/unity-1550-installed.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  stdio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UNITY_MCP_DISABLE_TELEMETRY: "1"
+      UNITY_MCP_SKIP_STARTUP_CONNECT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CoplayDev/unity-mcp
+          ref: 4be783309d10bd1be6e3befa7c6dcbbc1af54bd3
+          persist-credentials: false
+      - name: Apply the two changed files from Unity MCP PR 1550 to beta
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/lxingy3/unity-mcp.git 0572c1f659fbebbb2712f71bc5ce29ad39d2f244 f9cb1ffe39a2990bc836a53fc0d969d2b39d2c74
+          git diff 0572c1f659fbebbb2712f71bc5ce29ad39d2f244 f9cb1ffe39a2990bc836a53fc0d969d2b39d2c74 -- Server/src/main.py Server/tests/integration/test_startup_telemetry.py | git apply --index
+          git diff --cached --stat
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          python-version: "3.12"
+      - name: Build the wheel and install only its locked dependencies
+        working-directory: Server
+        run: |
+          uv sync --locked --no-dev --no-install-project --python 3.12
+          uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+      - name: List tools from the source tree
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/source.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}",
+            "${{ github.workspace }}/Server/.venv/bin/python",
+            "${{ github.workspace }}/Server/src/main.py", "--transport", "stdio"]
+      - name: Install the wheel in the same environment
+        working-directory: Server
+        run: uv pip install --no-deps "$RUNNER_TEMP"/dist/*.whl
+      - name: Start the installed command outside the checkout
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/installed.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}",
+            "${{ github.workspace }}/Server/.venv/bin/mcp-for-unity", "--transport", "stdio"]
+      - name: Compare tool names and schemas
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["compare", "${{ runner.temp }}/source.json", "${{ runner.temp }}/installed.json"]
+      - name: Record the tools and remove one module from the disposable install
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/installed.json"
+          target=$(find Server/.venv -path '*/services/tools/find_in_file.py' -print -quit)
+          test -f "$target"
+          mv "$target" "$RUNNER_TEMP/omitted.py"
+      - name: List tools again
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/omitted.json",
+            "--stdio", "--", "env", "-C", "${{ runner.temp }}",
+            "${{ github.workspace }}/Server/.venv/bin/mcp-for-unity", "--transport", "stdio"]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: lxingy3/mcp-statecheck
+          path: client
+          persist-credentials: false
+          ref: 663688cfa57753d9f36c2224928b81e3394f2aa9
+      - name: Verify that only the installed tool went missing
+        run: |
+          cd "$RUNNER_TEMP"
+          jq -e --slurpfile orig installed.json '
+            def names: [.normalized_events[].payload.tools[]?.name] | sort;
+            ($orig[0] | names) as $all |
+            ($all | index("find_in_file") != null) and (names == ($all - ["find_in_file"]))
+          ' omitted.json
+          rc=0
+          uv run --locked --no-dev --project "$GITHUB_WORKSPACE/client" mcp-statecheck compare source.json omitted.json || rc=$?
+          test "$rc" = 1
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      UNITY_MCP_DISABLE_TELEMETRY: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: CoplayDev/unity-mcp
+          ref: 4be783309d10bd1be6e3befa7c6dcbbc1af54bd3
+          persist-credentials: false
+      - name: Apply the two changed files from Unity MCP PR 1550 to beta
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/lxingy3/unity-mcp.git 0572c1f659fbebbb2712f71bc5ce29ad39d2f244 f9cb1ffe39a2990bc836a53fc0d969d2b39d2c74
+          git diff 0572c1f659fbebbb2712f71bc5ce29ad39d2f244 f9cb1ffe39a2990bc836a53fc0d969d2b39d2c74 -- Server/src/main.py Server/tests/integration/test_startup_telemetry.py | git apply --index
+          git diff --cached --stat
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          python-version: "3.12"
+      - name: Run the Python tests and local harness without Unity
+        working-directory: Server
+        run: |
+          uv sync --locked --extra dev --python 3.12
+          uv run --locked pytest tests/integration/test_startup_telemetry.py -q --tb=short
+          uv run --locked pytest tests/ -q --tb=short
+          uv run --locked python -m pytest "$GITHUB_WORKSPACE/tools/tests/" -q --tb=short
