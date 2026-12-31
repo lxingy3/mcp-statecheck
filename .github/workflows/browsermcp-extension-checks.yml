@@ -1,0 +1,57 @@
+name: Run Browser MCP tests with headless Chromium on macOS
+on:
+  push:
+    branches: [checks/browsermcp-extension-checks]
+    paths: [.github/workflows/browsermcp-extension-checks.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  suite:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: BrowserMCP/mcp
+          ref: e0b98f3dac85e32fdf10557d812cc4853ef96794
+          persist-credentials: false
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
+        with:
+          cache: false
+          require-lockfile: true
+      - name: Check formatting with the proposed steps present
+        run: |
+          cat >> .github/workflows/ci.yml <<'STEPS'
+
+                # --version only loads index.js. Listing tools also starts the packaged daemon.js.
+                - name: Install the npm tarball outside the workspace
+                  run: |
+                    dest="$RUNNER_TEMP/packed"
+                    mkdir "$dest"
+                    pnpm --filter @browsermcp/mcp pack --pack-destination "$dest"
+                    cd "$dest"
+                    npm install --ignore-scripts --no-audit --no-fund ./*.tgz
+
+                - name: List tools through the installed bin
+                  uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+                  env:
+                    BROWSER_MCP_HOME: @{{ runner.temp }}/packed-home
+                  with:
+                    arguments: >-
+                      ["check", "--timeout", "30", "--output", "@{{ runner.temp }}/tools.json",
+                      "--stdio", "--", "env", "-C", "@{{ runner.temp }}/packed",
+                      "@{{ runner.temp }}/packed/node_modules/.bin/mcp-server-browsermcp"]
+
+                - name: Check the browser tool is available
+                  run: jq -e 'any(.normalized_events[].payload.tools[]?; .name == "browser")' "$RUNNER_TEMP/tools.json"
+          STEPS
+          python3 -c "from pathlib import Path; p=Path('.github/workflows/ci.yml'); p.write_text(p.read_text().replace('@{{',chr(36)+'{{'))"
+      - run: pnpm lint
+      - run: pnpm format
+      - run: pnpm typecheck
+      - run: pnpm --filter @browsermcp/mcp exec playwright-core install chromium
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm smoke
