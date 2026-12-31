@@ -1,0 +1,170 @@
+name: Test MCP discovery on installed artifacts
+on:
+  push:
+    branches: [checks/entry-point-regressions]
+    paths: [.github/workflows/entry-point-regressions.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  headroom:
+    name: Headroom native wheel and the stats switch
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: headroomlabs-ai/headroom
+          ref: cc71418edd173c41dd9ee5d0f07c0841523bc2b1
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.95.0
+      - name: Build the CI wheel
+        run: |
+          python -m pip install --upgrade pip maturin
+          maturin build --profile ci --out dist --interpreter python3.12
+      - name: Install the wheel with the MCP extra
+        run: |
+          python -m venv "$RUNNER_TEMP/mcp"
+          wheel=$(realpath dist/headroom_ai-*.whl)
+          "$RUNNER_TEMP/mcp/bin/pip" install "$wheel[mcp]"
+      - name: Check the installed MCP command
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          HEADROOM_TELEMETRY: "off"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/first.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/mcp/bin/headroom", "mcp", "serve"]
+      - name: Check the command with stats disabled
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          HEADROOM_MCP_STATS: "off"
+          HEADROOM_TELEMETRY: "off"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/second.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/mcp/bin/headroom", "mcp", "serve"]
+      - name: Check that only headroom_stats disappeared
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/first.json" "$RUNNER_TEMP/second.json"
+          jq -e --slurpfile normal "$RUNNER_TEMP/first.json" '
+            def names: [.normalized_events[].payload.tools[]?.name] | sort;
+            ($normal[0] | names) as $all |
+            ($all | contains(["headroom_compress", "headroom_stats", "headroom_retrieve"])) and
+            (names == ($all - ["headroom_stats"]))
+          ' "$RUNNER_TEMP/second.json"
+
+  figma:
+    name: Figma Context MCP npm tarball
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: GLips/Figma-Context-MCP
+          ref: 7591d31afb610c013b070a799fc82eb777bdf9bb
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - run: pnpm test
+      - name: Install the npm tarball outside the checkout
+        run: |
+          pnpm pack --pack-destination "$RUNNER_TEMP"
+          cd "$RUNNER_TEMP"
+          npm install --ignore-scripts --no-audit --no-fund ./figma-developer-mcp-*.tgz
+      - name: Check the installed binary over stdio
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/tools.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "./node_modules/.bin/figma-developer-mcp", "--stdio", "--figma-api-key=test-key"]
+      - name: Check the tools advertised by the package
+        run: |
+          jq -e '[.normalized_events[].payload.tools[]?.name] |
+            contains(["get_figma_data", "download_figma_images"])' "$RUNNER_TEMP/tools.json"
+      - name: Reproduce a tarball that leaves out the bin file
+        run: |
+          cd "$RUNNER_TEMP"
+          mv node_modules/figma-developer-mcp/dist/bin.js node_modules/figma-developer-mcp/dist/bin.omitted
+          test ! -e ./node_modules/.bin/figma-developer-mcp
+          rc=0
+          uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 20 --output missing.json --stdio -- ./node_modules/.bin/figma-developer-mcp --stdio --figma-api-key=test-key || rc=$?
+          echo "Missing bin returned $rc"
+          test "$rc" -eq 2
+
+  scrap:
+    name: Scrapling wheel entry points
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: D4Vinci/Scrapling
+          ref: bf39fbee2fdf2de455ca69e3b2eb60dfe6db44ed
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          enable-cache: false
+      - name: Replay the import failure from Scrapling issue 392
+        run: |
+          cd "$RUNNER_TEMP"
+          for sdk in 1.29.0 2.0.0; do
+            python -m venv "$sdk"
+            "$sdk/bin/pip" install -q 'scrapling[ai]==0.4.12' "mcp==$sdk"
+            "$sdk/bin/scrapling" mcp --help > "$sdk-help.txt"
+            echo "Scrapling 0.4.12 with mcp $sdk passed --help"
+            rc=0
+            uvx --python 3.12 mcp-statecheck@0.2.0 check --timeout 45 --output "$sdk.json" --stdio -- "$PWD/$sdk/bin/scrapling" mcp || rc=$?
+            echo "stdio discovery with mcp $sdk returned $rc"
+            if [ "$sdk" = "1.29.0" ]; then
+              test "$rc" = 0
+              jq -ec '[.normalized_events[].payload.tools[]?.name] | length | select(. > 0)' "$sdk.json"
+            else
+              test "$rc" = 2
+              exitcode=0
+              "$sdk/bin/scrapling" mcp < /dev/null 2> import.log || exitcode=$?
+              test "$exitcode" != 0
+              grep -E 'ModuleNotFoundError.*mcp.server.fastmcp' import.log
+            fi
+          done
+
+  zotero:
+    name: Zotero MCP wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 54yyyu/zotero-mcp
+          ref: 896282dfdf8bf8b5e8b3921f278ee7ba68edfc1c
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Test profiles and plugin packaging on Python 3.12
+        run: |
+          python -m pip install -e ".[test]" "fastmcp>=4,<5"
+          python -m pytest tests/test_toolsets.py tests/test_chat_plugin_packaging.py -q
+
+  last:
+    name: Last30Days Go server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mvanhorn/last30days-skill
+          ref: 9b89f81a79a0669066d2fcb3345424435c377040
+          persist-credentials: false
+      - name: Build the skill package
+        run: bash skills/last30days/scripts/build-skill.sh
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv python install 3.12
+      - run: uv run pytest -n auto --dist worksteal -q
