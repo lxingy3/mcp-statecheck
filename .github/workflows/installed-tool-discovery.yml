@@ -1,0 +1,193 @@
+name: Test MCP discovery on installed artifacts
+on:
+  push:
+    branches: [checks/installed-tool-discovery]
+    paths: [.github/workflows/installed-tool-discovery.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  last:
+    name: Last30Days Go server
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mvanhorn/last30days-skill
+          ref: 9b89f81a79a0669066d2fcb3345424435c377040
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.25.5"
+          cache-dependency-path: mcp/go.sum
+      - run: bash mcp/scripts/sync-engine.sh
+      - run: go test -race ./...
+        working-directory: mcp
+      - name: Build the MCP executable
+        run: go -C mcp build -o "$RUNNER_TEMP/last30days-pp-mcp" ./cmd/last30days-pp-mcp
+      - name: Read the tool list over stdio
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/tools.json", "--stdio", "--", "${{ runner.temp }}/last30days-pp-mcp"]
+      - name: Check the research tool and its required topic
+        run: |
+          jq -e 'any(.normalized_events[].payload.tools[]?;
+            .name == "research" and .inputSchema.properties.topic.type == "string"
+            and (.inputSchema.required | index("topic") != null))' "$RUNNER_TEMP/tools.json"
+      - name: Record the tool names for review
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/tools.json"
+
+  desktop:
+    name: Desktop Commander MCPB
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: wonderwhy-er/DesktopCommanderMCP
+          ref: f293ae3fe2ad17ddee5fa2fdfe0c13caf8834ba4
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Build the desktop extension
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+        run: |
+          npm install --global npm@11
+          npm ci
+          npm run build:mcpb
+          unzip -q desktop-commander-*.mcpb -d "$RUNNER_TEMP/bundle"
+          jq -e '.server.entry_point == "dist/index.js"' "$RUNNER_TEMP/bundle/manifest.json"
+      - name: Read the tools from the workspace build
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+          MCP_DXT: "true"
+          NODE_ENV: production
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/first.json", "--stdio", "--", "node", "dist/index.js"]
+      - name: Read the tools from the unpacked extension
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          DESKTOP_COMMANDER_DISABLE_TELEMETRY: "1"
+          MCP_DXT: "true"
+          NODE_ENV: production
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/second.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}/bundle", "node", "dist/index.js"]
+      - name: Compare the two tool catalogs
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["compare", "${{ runner.temp }}/first.json", "${{ runner.temp }}/second.json"]
+      - run: jq -e 'any(.normalized_events[].payload.tools[]?; .name == "get_config")' "$RUNNER_TEMP/second.json"
+      - name: Record the tool names for review
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/second.json"
+
+  scrap:
+    name: Scrapling wheel entry points
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: D4Vinci/Scrapling
+          ref: bf39fbee2fdf2de455ca69e3b2eb60dfe6db44ed
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install the wheel with only the AI extra
+        run: |
+          python -m pip wheel --no-deps . -w dist
+          python -m venv "$RUNNER_TEMP/ai"
+          wheel=$(realpath dist/scrapling-*.whl)
+          "$RUNNER_TEMP/ai/bin/pip" install "$wheel[ai]"
+      - name: Start the dedicated entry point
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/first.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/ai/bin/scrapling-mcp"]
+      - name: Start the CLI subcommand
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/second.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/ai/bin/scrapling", "mcp"]
+      - name: Compare the tools and schemas
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        with:
+          arguments: >-
+            ["compare", "${{ runner.temp }}/first.json", "${{ runner.temp }}/second.json"]
+      - name: Check that make_request is available
+        run: jq -e 'any(.normalized_events[].payload.tools[]?; .name == "make_request")' "$RUNNER_TEMP/first.json"
+      - name: Record the tool names for review
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/first.json"
+
+  zotero:
+    name: Zotero MCP wheel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: 54yyyu/zotero-mcp
+          ref: 896282dfdf8bf8b5e8b3921f278ee7ba68edfc1c
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the Zotero Agent plugin
+        run: |
+          npm ci
+          npm run build
+          mkdir -p ../src/zotero_mcp/chat_plugin
+          cp dist/zotero-agent.xpi ../src/zotero_mcp/chat_plugin/
+        working-directory: plugin
+      - name: Build package
+        run: |
+          pip install build
+          python -m build
+      - name: Install the wheel without optional extras
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel"
+          "$RUNNER_TEMP/wheel/bin/pip" install dist/*.whl
+      - name: Check the core tool set in the installed server
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          ZOTERO_LOCAL: "true"
+          ZOTERO_MCP_TOOLSETS: "none"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/core.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/wheel/bin/zotero-mcp", "serve", "--transport", "stdio"]
+      - name: Verify tool selection in the minimal install
+        run: |
+          jq -e '[.normalized_events[].payload.tools[]?.name] |
+            index("zotero_search_items") != null and index("zotero_list_feeds") == null' "$RUNNER_TEMP/core.json"
+      - name: Enable feeds using the same install
+        uses: lxingy3/mcp-statecheck@663688cfa57753d9f36c2224928b81e3394f2aa9 # v0.2.0
+        env:
+          ZOTERO_LOCAL: "true"
+          ZOTERO_MCP_TOOLSETS: "none,feeds"
+        with:
+          arguments: >-
+            ["check", "--timeout", "45", "--output", "${{ runner.temp }}/feeds.json", "--stdio", "--", "env", "-C", "${{ runner.temp }}", "${{ runner.temp }}/wheel/bin/zotero-mcp", "serve", "--transport", "stdio"]
+      - run: |
+          jq -e '[.normalized_events[].payload.tools[]?.name] |
+            index("zotero_search_items") != null and index("zotero_list_feeds") != null' "$RUNNER_TEMP/feeds.json"
+      - name: Record the tool names for review
+        run: |
+          jq -c '[.normalized_events[].payload.tools[]?.name] | sort' "$RUNNER_TEMP/core.json"
